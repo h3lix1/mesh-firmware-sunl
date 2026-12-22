@@ -51,15 +51,39 @@ def select_port(requested, ports):
     raise ReaderError(f"Choose the node with --port PORT. Candidate ports: {names}")
 
 
+class MacUSBSerialJTAG(serial.Serial):
+    """Keep the ESP32-S3 USB control lines untouched when opening from macOS."""
+
+    # pyserial normally applies DTR then RTS. The intermediate state resets the ESP32-S3.
+    def _update_dtr_state(self):
+        pass
+
+    def _update_rts_state(self):
+        pass
+
+
 def open_port(name, dtr):
-    """Set line states before opening, without pulsing reset or requesting DFU."""
-    link = serial.Serial(
+    """Open the link without a reset or a bootloader request."""
+    native = sys.platform == "darwin" and not dtr
+    driver = MacUSBSerialJTAG if native else serial.Serial
+    link = driver(
         port=None, baudrate=115200, timeout=0.05, write_timeout=1, exclusive=True
     )
-    link.rts = False
-    link.dtr = dtr  # nRF52 TinyUSB suppresses writes until the host asserts DTR.
+    if not native:
+        link.rts = False
+        link.dtr = dtr  # nRF52 TinyUSB needs DTR.
     link.port = name
     link.open()
+    if native:
+        import termios
+
+        try:
+            attrs = termios.tcgetattr(link.fileno())
+            attrs[2] &= ~termios.HUPCL
+            termios.tcsetattr(link.fileno(), termios.TCSANOW, attrs)
+        except termios.error as exc:
+            link.close()
+            raise ReaderError(f"Cannot set USB line flags on {name}") from exc
     return link
 
 

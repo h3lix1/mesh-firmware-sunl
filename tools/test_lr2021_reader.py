@@ -128,7 +128,9 @@ class WakeReaderTests(unittest.TestCase):
             with self.assertRaises(reader.ReaderError):
                 reader.select_port(None, candidates)
         for board in (X1, S3):
-            with patch.object(reader.serial, "Serial") as factory:
+            with patch.object(reader.sys, "platform", "linux"), patch.object(
+                reader.serial, "Serial"
+            ) as factory:
                 link = factory.return_value
                 before_open = []
                 link.open.side_effect = lambda: before_open.append(
@@ -138,6 +140,24 @@ class WakeReaderTests(unittest.TestCase):
                 self.assertEqual(before_open, [(board.device, False, board is X1)])
                 self.assertIsNone(factory.call_args.kwargs["port"])
                 self.assertEqual(factory.call_args.kwargs["baudrate"], 115200)
+
+    @unittest.skipUnless(reader.sys.platform == "darwin", "macOS native USB")
+    def test_mac_read_avoids_reset(self):
+        import termios
+
+        attrs = [0, 0, termios.HUPCL | termios.CLOCAL, 0, 0, 0, []]
+        with patch.object(reader, "MacUSBSerialJTAG") as driver, patch.object(
+            termios, "tcgetattr", return_value=attrs
+        ), patch.object(termios, "tcsetattr") as setattrs:
+            link = reader.open_port(S3.device, False)
+            self.assertEqual(link.port, S3.device)
+            self.assertNotIn("rts", vars(link))
+            self.assertNotIn("dtr", vars(link))
+            self.assertEqual(attrs[2], termios.CLOCAL)
+            setattrs.assert_called_once_with(link.fileno(), termios.TCSANOW, attrs)
+        with patch.object(reader.serial, "Serial") as driver:
+            self.assertIs(reader.open_port(X1.device, True), driver.return_value)
+            self.assertTrue(driver.return_value.dtr)
 
     def test_json_cli(self):
         output = io.StringIO()

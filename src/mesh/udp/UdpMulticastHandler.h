@@ -5,6 +5,10 @@
 #include "main.h"
 #include "mesh/Router.h"
 #include "mesh/udp/UdpRxQueue.h"
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(T_BEAM_1W)
+#include "power/LR2021Power.h"
+#include <atomic>
+#endif
 
 #if HAS_ETHERNET && defined(ARCH_NRF52)
 #include "mesh/eth/ethClient.h"
@@ -94,6 +98,15 @@ class UdpMulticastHandler final : private concurrency::OSThread
             LOG_WARN("UDP drop: queue full or len %u too long", packetLength);
     }
 
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(T_BEAM_1W)
+    long tillRun(unsigned long time) override
+    {
+        // An idle socket can drain stale entries at the next real wake without scheduling a 20 ms alarm.
+        canSleep = lr2021power::quiet() && !isRunning.load(std::memory_order_relaxed);
+        return OSThread::tillRun(time);
+    }
+#endif
+
     int32_t runOnce() override
     {
         static uint8_t datagram[meshtastic_MeshPacket_size];
@@ -177,7 +190,11 @@ class UdpMulticastHandler final : private concurrency::OSThread
   private:
     IPAddress udpIpAddress;
     AsyncUDP udp;
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(T_BEAM_1W)
+    std::atomic<bool> isRunning;
+#else
     bool isRunning;
+#endif
     UdpRxQueue<UDP_RX_SLOTS, meshtastic_MeshPacket_size> rxQueue;
 };
 #endif // HAS_UDP_MULTICAST
