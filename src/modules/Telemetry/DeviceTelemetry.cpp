@@ -11,6 +11,7 @@
 #include "UptimeClock.h"
 #include "configuration.h"
 #ifdef LR2021_SLEEP_OFFLOAD
+#include "Power.h"
 #include "power/LR2021Power.h"
 #endif
 #include "gps/RTC.h"
@@ -123,6 +124,10 @@ meshtastic_MeshPacket *DeviceTelemetryModule::allocReply()
 
 meshtastic_Telemetry DeviceTelemetryModule::getDeviceTelemetry()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (power)
+        power->refreshForTelemetry();
+#endif
     meshtastic_Telemetry t = meshtastic_Telemetry_init_zero;
     t.which_variant = meshtastic_Telemetry_device_metrics_tag;
     t.time = getTime();

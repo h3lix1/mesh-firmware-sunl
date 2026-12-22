@@ -19,6 +19,7 @@
 #include "NodeDB.h"
 #include "PowerFSM.h"
 #ifdef LR2021_SLEEP_OFFLOAD
+#include "mesh/LR2021Offload.h"
 #include "power/LR2021Power.h"
 #endif
 #include "Throttle.h"
@@ -105,8 +106,7 @@
 #define DELAY_FOREVER portMAX_DELAY
 #endif
 
-// How often the free-heap line is written to the debug log. The Power thread polls every
-// 20s once it is initialized, so that is the effective granularity. Set to 0 to disable.
+// The next Power poll after this interval logs the free heap. Set to 0 to disable.
 #ifndef HEAP_LOG_INTERVAL_MS
 #define HEAP_LOG_INTERVAL_MS (5 * 60 * 1000)
 #endif
@@ -382,6 +382,9 @@ static void battery_adcDisable()
 class AnalogBatteryLevel : public HasBatteryLevel
 {
   public:
+#ifdef LR2021_SLEEP_OFFLOAD
+    bool aboveReserve = false;
+#endif
     /**
      * Battery state of charge, from 0 to 100 or -1 for unknown
      */
@@ -513,6 +516,10 @@ class AnalogBatteryLevel : public HasBatteryLevel
 #endif
             battery_adcDisable();
 
+#ifdef LR2021_SLEEP_OFFLOAD
+            // A sudden drop must restore fast polling even while the smoothed percentage still looks healthy.
+            aboveReserve = scaled > OCV[(NUM_OCV_POINTS - 1) * 8 / 10] * NUM_CELLS;
+#endif
             if (!initial_read_done) {
                 // Flush the smoothing filter with an ADC reading, if the reading is
                 // plausibly correct
@@ -1373,6 +1380,39 @@ void Power::logHeapUsage()
 #endif
 }
 
+static constexpr int32_t normalBatteryMs = 20 * 1000;
+#ifdef LR2021_SLEEP_OFFLOAD
+static constexpr int32_t idleBatteryMs = 5 * 60 * 1000;
+
+long Power::tillRun(unsigned long time)
+{
+    const long due = OSThread::tillRun(time);
+    // Extend only the regular poll. A charger edge or GPIO wake sets interval to zero.
+    if (!enabled || interval != normalBatteryMs || !lr2021power::quiet() || !lr2021offload::active() || !statusHandler ||
+        !statusHandler->isInitialized() || !statusHandler->getHasBattery() || low_voltage_counter ||
+        statusHandler->getBatteryChargePercent() <= 20 || statusHandler->getBatteryChargePercent() > 100 ||
+        batteryLevel != &analogLevel || config.power.device_battery_ina_address || !analogLevel.aboveReserve)
+        return due;
+#ifdef MESH_TRACKER_X1
+    // Only the X1 senses charge pins. The T-Beam infers charging from a high pack voltage.
+    if (statusHandler->getHasUSB() || statusHandler->getIsCharging())
+        return due;
+#endif
+    return due + (idleBatteryMs - normalBatteryMs);
+}
+
+void Power::refreshForTelemetry()
+{
+    // Refresh a deferred sample on the existing telemetry wake. Never count repeated requests as low-voltage confirmations.
+    if (!enabled || !lr2021power::quiet() || interval != normalBatteryMs || low_voltage_counter ||
+        OSThread::tillRun(Time::getMillis()) > 0)
+        return;
+    readPowerStatus();
+    if (interval == normalBatteryMs)
+        setIntervalFromNow(normalBatteryMs);
+}
+#endif
+
 int32_t Power::runOnce()
 {
     readPowerStatus();
@@ -1426,9 +1466,7 @@ int32_t Power::runOnce()
         PMU->clearIrqStatus();
     }
 #endif
-    // Only read once every 20 seconds once the power status for the app has been
-    // initialized
-    return (statusHandler && statusHandler->isInitialized()) ? (1000 * 20) : RUN_SAME;
+    return (statusHandler && statusHandler->isInitialized()) ? normalBatteryMs : RUN_SAME;
 }
 
 #ifdef ARCH_ESP32
