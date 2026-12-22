@@ -46,6 +46,7 @@ void digitalWrite(int pin,int value){
 }
 #else
 #define HAS_WIFI 1
+#define T_BEAM_1W 1
 #endif
 
 bool held, irq, usbPowered, connectedNow, bleEnabled, armed, wifi, fix;
@@ -82,7 +83,7 @@ void setBluetoothEnable(bool on){bleEnabled=on;}
 int getResolvedButtonPin(){return 6;}
 bool doPreflightSleep(){return allowPreflight;}
 void sleepFor(unsigned duration){
-    assert(duration>0 && duration<=30000 && armed && !bleEnabled);
+    assert(duration>0 && duration<=300000 && armed && !bleEnabled);
 #ifdef MESH_TRACKER_X1
     assert(!awakePin);
 #endif
@@ -151,6 +152,20 @@ void expect(bool sleeping){
 #endif
 }
 
+// A battery deadline exactly at the idle limit must be one battery wake, not a separate watchdog wake.
+void expectTimedWake(long deadline,unsigned duration,const char *reason){
+    auto &history=lr2021wake::history;
+    history={};
+    unsigned count=sleepCount;
+    uint64_t before=us;
+    assert(lr2021power::idle(deadline));
+    assert(sleepCount==count+1 && lastSleep==duration && us-before==duration*1000ULL);
+    history.finish(us);
+    char line[384]={};
+    assert(history.page(0,us,line,sizeof(line)) && strstr(line,"wakes=1 "));
+    assert(history.page(32,us,line,sizeof(line)) && strstr(line,reason));
+}
+
 int main(){
     using namespace lr2021power;
     // A BLE connection crossing the minimum boot window must keep the MCU awake.
@@ -164,14 +179,17 @@ int main(){
     assert(idle(123) && lastSleep==123);
     assert(idle(10000) && lastSleep==10000);
     assert(idle(20000) && lastSleep==20000);
-    assert(idle(INT32_MAX) && lastSleep==30000);
+    assert(idle(INT32_MAX) && lastSleep==300000);
     config.power.on_battery_shutdown_after_secs=19;
     assert(idle(20000) && lastSleep==1000);
     config.power.on_battery_shutdown_after_secs=0;
     // A mailbox IRQ may arrive between the power update and the sleep call.
     irq=true;
-    assert(idle(10000) && sleepCount==5);
+    assert(idle(300000) && sleepCount==5);
     irq=false;
+    held=true;
+    assert(idle(INT32_MAX) && sleepCount==5);
+    held=false;
 #ifdef MESH_TRACKER_X1
     // Boot plus five full waits. No blip for zero-delay or already-pending events.
     assert(edges==11 && awakePin);
@@ -185,6 +203,14 @@ int main(){
 #endif
     expect(true);
     assert(pauses==2);
+
+    expectTimedWake(299999,299999,"reason=battery sleep_us=299999000 ");
+    expectTimedWake(300000,300000,"reason=battery sleep_us=300000000 ");
+    expectTimedWake(300001,300000,"reason=watchdog sleep_us=300000000 ");
+    expectTimedWake(INT32_MAX,300000,"reason=watchdog sleep_us=300000000 ");
+    config.power.on_battery_shutdown_after_secs=19;
+    expectTimedWake(300000,1000,"reason=shutdown sleep_us=1000000 ");
+    config.power.on_battery_shutdown_after_secs=0;
 
     // Physical user input alone starts a new pairing window.
     config.power.min_wake_secs=4;
@@ -203,7 +229,9 @@ int main(){
 #ifdef ARCH_ESP32
     wifi=true; expect(false);
     wifi=false; fix=true; expect(true);
+    const unsigned beforeFix=sleepCount;
     assert(idle(50) && lastDelay==50);
+    assert(idle(INT32_MAX) && lastDelay==30000 && sleepCount==beforeFix);
     fix=false; allowPreflight=false;
     assert(idle(50) && lastDelay==10);
     allowPreflight=true;

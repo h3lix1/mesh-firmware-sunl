@@ -2,6 +2,7 @@
 // Covers lr2021power::WakeWindow in src/power/LR2021Power.h. CPU-offloaded receive must
 // never cut off connected BLE or USB, but a routine radio wake must not pay a fresh
 // min_wake_secs. A wrapped pairing timeout must not leave a mobile node awake for days.
+// A shorter idle cap would add watchdog-only wakes between healthy five-minute battery checks.
 #include "TestUtil.h"
 #include "power/LR2021Power.h"
 #include <cstdlib>
@@ -56,7 +57,10 @@ void test_idle_uses_the_deadline_and_watchdog_margin()
     TEST_ASSERT_EQUAL_UINT32(0u, lr2021power::cappedIdleMs(0));
     TEST_ASSERT_EQUAL_UINT32(17u, lr2021power::cappedIdleMs(17));
     TEST_ASSERT_EQUAL_UINT32(20000u, lr2021power::cappedIdleMs(20000));
-    TEST_ASSERT_EQUAL_UINT32(30000u, lr2021power::cappedIdleMs(INT32_MAX));
+    TEST_ASSERT_EQUAL_UINT32(299999u, lr2021power::cappedIdleMs(299999));
+    TEST_ASSERT_EQUAL_UINT32(300000u, lr2021power::cappedIdleMs(300000));
+    TEST_ASSERT_EQUAL_UINT32(300000u, lr2021power::cappedIdleMs(300001));
+    TEST_ASSERT_EQUAL_UINT32(300000u, lr2021power::cappedIdleMs(INT32_MAX));
 }
 
 void setup()

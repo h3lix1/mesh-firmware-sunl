@@ -1668,6 +1668,9 @@ void loop()
 #ifdef LR2021_SLEEP_OFFLOAD
         if (lr2021power::idle(delayMsec))
             return;
+        // The radio can disarm after Power calculated its long deadline. A normal wait still needs watchdog service.
+        if (lr2021power::quiet() && delayMsec > lr2021power::awakeLimitMs)
+            delayMsec = lr2021power::awakeLimitMs;
 #endif
         mainDelay.delay(delayMsec);
 #endif

@@ -211,7 +211,7 @@ bool idle(long delayMs)
         digitalRead(LR2021_IRQ_PIN))
         return true;
 
-    // Both application watchdogs are set to 90 s. Keep margin for a relay in flight and radio recovery.
+    // The nRF watchdog pauses in CPU sleep. The ESP32-S3 gates its timer groups during light sleep.
     const auto shutdownSecs = config.power.on_battery_shutdown_after_secs;
     uint32_t sleepMs = cappedIdleMs(delayMs);
     const auto *task = concurrency::mainController.nextThread;
@@ -235,7 +235,8 @@ bool idle(long delayMs)
     }
 #if !MESHTASTIC_EXCLUDE_GPS
     if (gps && gps->acquiringFix()) {
-        concurrency::mainDelay.delay(sleepMs); // keep the UART available until the next GPS deadline
+        // The GPS UART needs a running ESP32, so the 90-second task watchdog still counts here.
+        concurrency::mainDelay.delay(sleepMs < awakeLimitMs ? sleepMs : awakeLimitMs);
         return true;
     }
 #endif

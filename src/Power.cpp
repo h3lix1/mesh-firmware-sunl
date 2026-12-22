@@ -1382,8 +1382,6 @@ void Power::logHeapUsage()
 
 static constexpr int32_t normalBatteryMs = 20 * 1000;
 #ifdef LR2021_SLEEP_OFFLOAD
-static constexpr int32_t idleBatteryMs = 5 * 60 * 1000;
-
 long Power::tillRun(unsigned long time)
 {
     const long due = OSThread::tillRun(time);
@@ -1398,7 +1396,7 @@ long Power::tillRun(unsigned long time)
     if (statusHandler->getHasUSB() || statusHandler->getIsCharging())
         return due;
 #endif
-    return due + (idleBatteryMs - normalBatteryMs);
+    return due + (lr2021power::idleBatteryMs - normalBatteryMs);
 }
 
 void Power::refreshForTelemetry()

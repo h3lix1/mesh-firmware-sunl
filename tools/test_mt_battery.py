@@ -17,6 +17,7 @@ STUBS = r"""
 #include <cassert>
 #include <cstdint>
 #include "Throttle.h"
+#include "power/LR2021Power.h"
 
 static uint32_t ms;
 namespace Time { uint32_t getMillis() { return ms; } }
@@ -82,12 +83,22 @@ int main() {
     ms = UINT32_MAX - 14999;
     p.setIntervalFromNow(20000);
     assert(p.tillRun(ms) == 300000);
+    assert(lr2021power::cappedIdleMs(p.tillRun(ms)) == 300000);
     ms += 15000; // wrap to zero
     assert(p.tillRun(ms) == 285000);
     ms += 284999;
     assert(p.tillRun(ms) == 1);
     ++ms;
     assert(p.tillRun(ms) == 0);
+
+    // A healthy, quiet node should reach every battery deadline in a single application wait.
+    for (unsigned i = 0; i < 288; ++i) {
+        p.setIntervalFromNow(normalBatteryMs);
+        const uint32_t wait = lr2021power::cappedIdleMs(p.tillRun(ms));
+        assert(wait == 300000);
+        ms += wait;
+        assert(p.tillRun(ms) == 0);
+    }
 
     p.setIntervalFromNow(20000);
     p.enabled = false;
@@ -234,6 +245,8 @@ void AnalogBatteryLevel::sample(float scaled) {{
                         *flags,
                         "-I",
                         str(SRC / "mesh"),
+                        "-I",
+                        str(SRC),
                         "battery.cpp",
                         "-o",
                         "check",

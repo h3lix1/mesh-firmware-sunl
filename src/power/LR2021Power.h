@@ -6,9 +6,13 @@
 
 namespace lr2021power
 {
+// Share one deadline with the healthy pack check, including when the radio has been quiet for a full interval.
+constexpr int32_t idleBatteryMs = 5 * 60 * 1000;
+constexpr int32_t awakeLimitMs = 30 * 1000;
+
 constexpr uint32_t cappedIdleMs(uint32_t nextDeadlineMs)
 {
-    return nextDeadlineMs < 30000u ? nextDeadlineMs : 30000u;
+    return nextDeadlineMs < idleBatteryMs ? nextDeadlineMs : idleBatteryMs;
 }
 
 // Boot and physical presses open the pairing window. A radio IRQ never extends it.
