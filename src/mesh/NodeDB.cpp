@@ -727,8 +727,14 @@ NodeDB::NodeDB()
     // ensure that the telemetry intervals are coerced to the role-aware minimum value.
     if (channels.hasDefaultChannel()) {
         LOG_DEBUG("Coerce telemetry to role-aware min on defaults");
-        moduleConfig.telemetry.device_update_interval = Default::getConfiguredOrMinimumValue(
-            moduleConfig.telemetry.device_update_interval, min_default_telemetry_interval_secs);
+        uint32_t deviceMinimum = min_default_telemetry_interval_secs;
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(T_BEAM_1W) && defined(USE_LR2021)
+        // Allow a three-hour battery baseline on the 1W2 without shortening other router reports.
+        if (config.power.is_power_saving && config.device.role == meshtastic_Config_DeviceConfig_Role_ROUTER)
+            deviceMinimum = 3 * 60 * 60;
+#endif
+        moduleConfig.telemetry.device_update_interval =
+            Default::getConfiguredOrMinimumValue(moduleConfig.telemetry.device_update_interval, deviceMinimum);
         moduleConfig.telemetry.environment_update_interval = Default::getConfiguredOrMinimumValue(
             moduleConfig.telemetry.environment_update_interval, min_default_telemetry_interval_secs);
         moduleConfig.telemetry.air_quality_interval = Default::getConfiguredOrMinimumValue(
