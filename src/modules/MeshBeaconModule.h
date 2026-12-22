@@ -168,6 +168,9 @@ class MeshBeaconBroadcastModule : private MeshBeaconModule,
   protected:
     virtual bool handleReceivedProtobuf(const meshtastic_MeshPacket &, meshtastic_MeshBeacon *) override { return false; }
     virtual int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
 
   protected:
     void sendBeacon();

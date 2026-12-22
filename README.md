@@ -22,6 +22,73 @@
 	<a href="https://meshtastic.org/docs/">Documentation</a>
 </div>
 
+## LR2021 sleep offload and USB wake report
+
+This experimental branch lets the LR2021 listen for directed packets and handle selected relays while the host MCU sleeps. It is based on [Meshtastic develop at 47d0fdd](https://github.com/meshtastic/firmware/commit/47d0fddd76c4ffe31c574ffbef4a4f8025e97032).
+
+**Credit to [Alex Beal (@beala)](https://github.com/beala)** for demonstrating [how to run a node on the LR2021 itself](https://beala.substack.com/p/your-node-doesnt-need-a-microcontroller). His [custom PRAM work, ARC toolchain and self-SPI transmitter](https://github.com/beala/lr2021-re) and [original on-chip Meshtastic CLIENT implementation](https://github.com/beala/lr2021-re/commit/2a59dc6e0695a4a837aaf8a736265512a3dca5fe) made this possible. Beal credits [SAMS0N1TE](https://github.com/SAMS0N1TE/lr2021-sdr) for the earlier discovery of the hidden capture engine. The [adapted Meshtastic radio program](firmware/pram/meshtastic/mt_sleep.c) is GPL-3.0-only. Beal's [MIT notice](firmware/pram/LICENSE.MIT) accompanies the SPI and linker sources.
+
+### Which devices use it?
+
+Only the following two build environments define `LR2021_SLEEP_OFFLOAD`. **The MCU loads the custom LR2021 program only when `power.is_power_saving` is enabled and the device is ready to sleep.** Turning the setting off returns reception and forwarding to Meshtastic. The radio patch lives in volatile RAM. The MCU reloads it as needed.
+
+| Hardware                                            | PlatformIO environment                                                     | Power behavior                                                                       |
+| --------------------------------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| Seeed SenseCAP MeshTracker X1, nRF52840             | [seeed_mesh_tracker_X1](variants/nrf52840/seeed_mesh_tracker_X1/variant.h) | Interruptible idle, USB VBUS wake, green awake indicator, up to +22 dBm chip drive   |
+| LilyGO T-Beam 1W LR2021, ESP32-S3, XY16E3AXP33 only | [t-beam-1w](variants/esp32s3/t-beam-1w/variant.h)                          | Light sleep, PA switched by DIO8, +16 dBm chip-drive cap after board gain correction |
+
+These are dedicated trial images. The T-Beam build reserves SPI for the radio, disables the SD slot and omits SX1262/LR1121 detection. Both builds disable the concurrent RX readout task. Both boards define `LR2021_HAS_DCDC` for SIMO by default, independently of power saving. Set it to 0 for a board without the required inductor. A detected PA or radio fault triggers recovery on LDO. Repeated faults on LDO inhibit autonomous relays. Keep the 1W2 below +16 dBm chip drive for margin. In an earlier short test +16 passed and +17 tripped PA protection. Meshtastic's requested TX power includes a board gain allowance. The chip setting alone cannot establish antenna output.
+
+### Recommended first test
+
+1. Select your local region and match the preset and channel on a second node. For a US Medium Fast mesh use `US`, `MEDIUM_FAST` and the automatic slot. Check the antenna connection before transmitting.
+2. Start with `device.role = CLIENT_MUTE`, `power.is_power_saving = true`, Bluetooth enabled and `power.min_wake_secs = 60`.
+3. For a battery baseline, disable GPS and unnecessary sensors. Enable device telemetry with a 10,800-second interval and set NodeInfo to 10,800 seconds. Leave Wi-Fi and the ESP32 packet counter off. Meshtastic may delay a scheduled transmission when the channel is busy.
+4. Unplug USB, disconnect Bluetooth and let the pairing window expire. Try a directed request from the second node. Press the button to reopen the Bluetooth window. On the X1, green follows application wake time, including pairing and USB. Use `device.led_heartbeat_disabled = true` to switch off the diagnostic during current measurements.
+5. Reconnect USB and read the report **before rebooting**. The battery-powered 1W2 can detect a USB data host only while awake. Press its button once with the cable attached if needed.
+
+### Read wake statistics
+
+Close other serial clients. Install Python dependencies once, then run the [USB reader](tools/lr2021_wakes.py) from this checkout. A single X1 can be detected automatically. For the 1W2, specify its serial port.
+
+```sh
+python3 -m pip install pyserial meshtastic
+python3 tools/lr2021_wakes.py
+python3 tools/lr2021_wakes.py --port /dev/ttyACM0 --json > wakes.json
+```
+
+The report shows count, wakes per hour, awake percentage, total and longest awake time, a breakdown by reason and the newest 32 events. Each event gives uptime at wake, preceding wait and awake duration. Totals accumulate in RAM across USB reads until reboot or power loss. There are no per-wake flash writes. Reading uses local, framed USB requests without broadcasting a packet or changing any settings.
+
+Timing starts at the first successful offload wait. A wake ends at the next such wait or USB reconnection. Boot and time spent reading on USB are excluded. A button's pairing window and time with a connected phone on battery count as awake. These are application windows. Short RTOS interrupts that resume the same wait are invisible. A timer label identifies the selected scheduler deadline and does not prove a packet was sent. A direct wake means a frame addressed to the node reached the mailbox. Meshtastic still verifies it. The radio arm, error and relay counters help diagnose a trial with few or no wakes.
+
+### How the handoff works
+
+The [host driver](src/mesh/LR2021Offload.cpp) verifies ROM 1.24 and the 3,648-byte image, applies current radio settings and passes the node ID, role and filters to the LR2021. It releases the SPI lines so the radio can write its own TX FIFO. The full 32-bit destination is visible in the Meshtastic header. A match raises a mailbox IRQ and wakes the host. The MCU retrieves the original frame with signal metadata and returns it to the normal decode, authentication and ACK paths. Local telemetry, position and NodeInfo use the ordinary scheduler. Pending TX and reliable ACK work keep the host available. Role, node, channel and modem changes take effect on the next handoff.
+
+| Role        | Forwarding during offload                                                                                                                                                                             |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CLIENT_MUTE | No relays. Wake for direct traffic.                                                                                                                                                                   |
+| CLIENT      | Header-based managed flooding with SNR backoff, hop and next-hop checks, duplicate cancellation and upgrades.                                                                                         |
+| ROUTER      | Primary-channel text or compressed-text broadcasts only. Skip position, telemetry, NodeInfo and opaque traffic. The awake router also gates forwarding to decoded text while power saving is enabled. |
+
+The port number is inside the payload. For ROUTER the radio temporarily holds the primary channel's symmetric key in RAM and reads the first AES-CTR block to recognize canonical text prefixes. The key crosses SPI and is wiped on stop. The private node identity stays on the MCU. Filtering cannot authenticate a payload. AEAD channels and other nodes' private DMs cannot be classified. Use CLIENT_MUTE if the extra exposure is unacceptable. Broadcast NodeInfo alone does not wake the host or refresh the NodeDB.
+
+The trial covers 863-928 MHz and presets with full-frame airtime up to 9 seconds. Region duty limits below 100%, strict signatures, licensed mode, disabled TX and unsupported rebroadcast filters inhibit autonomous forwarding. The single-frame mailbox can miss closely spaced packets. Handoffs cancel unsent relays and reset the 64-entry duplicate history. Host airtime estimates omit some autonomous activity. This is a proof of concept, with no full on-chip airtime ledger, route history or per-transmission CAD.
+
+[Power management](src/power/LR2021Power.cpp) defers idle LED, airtime and cache maintenance to existing wakes. It keeps battery safety checks at 20 seconds and caps idle at 30 seconds for watchdog margin. Actual reports, active GPS acquisition, alerts and button, USB or radio events can shorten that interval. Measure battery current with USB disconnected.
+
+### Build and test this branch
+
+```sh
+git submodule update --init protobufs
+pio run -e seeed_mesh_tracker_X1
+pio run -e t-beam-1w
+python3 -m unittest discover -s tools -p 'test_mt*.py' -v
+python3 -m unittest tools.test_lr2021_reader -v
+```
+
+The MCU builds include the checked-in [radio image](src/mesh/LR2021SleepImage.h). Only changes to the radio program need the patched ARC compiler. Follow the pinned compiler recipe in [build_mt_sleep.sh](firmware/pram/meshtastic/build_mt_sleep.sh), run that script, then run `python3 tools/mt_sleep_header.py` from the repository root before rebuilding. The simulations exercise routing, wake policy and accounting. They cannot measure RF performance or battery life.
+
 ## Overview
 
 This repository contains the official device firmware for Meshtastic, an open-source LoRa mesh networking project designed for long-range, low-power communication without relying on internet or cellular infrastructure. The firmware supports various hardware platforms, including ESP32, nRF52, RP2040/RP2350, and Linux-based devices.

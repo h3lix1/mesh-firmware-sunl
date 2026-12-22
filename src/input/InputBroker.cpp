@@ -1,4 +1,7 @@
 #include "InputBroker.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "ButtonHelper.h"
 #include "PowerFSM.h" // needed for event trigger
 #include "Throttle.h"
@@ -238,6 +241,9 @@ void InputBroker::Init()
             config.activePullup = true;
             config.pullupSense = INPUT_PULLUP;
             config.intRoutine = []() {
+#ifdef LR2021_SLEEP_OFFLOAD
+                lr2021power::buttonEdge();
+#endif
                 UserButtonThread->userButton.tick();
                 UserButtonThread->setIntervalFromNow(0);
                 runASAP = true;
@@ -390,6 +396,9 @@ void InputBroker::Init()
             userConfig.activePullup = BUTTON_ACTIVE_PULLUP;
             userConfig.pullupSense = pullup_sense;
             userConfig.intRoutine = []() {
+#ifdef LR2021_SLEEP_OFFLOAD
+                lr2021power::buttonEdge();
+#endif
                 UserButtonThread->userButton.tick();
                 UserButtonThread->setIntervalFromNow(0);
                 runASAP = true;
@@ -410,6 +419,9 @@ void InputBroker::Init()
             userConfigNoScreen.activePullup = BUTTON_ACTIVE_PULLUP;
             userConfigNoScreen.pullupSense = pullup_sense;
             userConfigNoScreen.intRoutine = []() {
+#ifdef LR2021_SLEEP_OFFLOAD
+                lr2021power::buttonEdge();
+#endif
                 UserButtonThread->userButton.tick();
                 UserButtonThread->setIntervalFromNow(0);
                 runASAP = true;

@@ -12,6 +12,9 @@
 #include "UptimeClock.h"
 #include "airtime.h"
 #include "configuration.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #if !MESHTASTIC_EXCLUDE_INPUTBROKER
 #include "input/InputBroker.h"
 #endif
@@ -561,6 +564,33 @@ uint32_t PositionModule::groundSpeedKmhToCmPerSec(uint32_t kmh)
     const uint64_t cmPerSec = (static_cast<uint64_t>(kmh) * 250 + 4) / 9;
     return cmPerSec > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(cmPerSec);
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long PositionModule::tillRun(unsigned long time)
+{
+    const long poll = OSThread::tillRun(time);
+    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution)
+        return poll;
+    const auto *self = nodeDB->getMeshNode(nodeDB->getNodeNum());
+    if (!nodeDB->hasValidPosition(self) || !positionSharingEnabled(false))
+        return INT32_MAX; // a fix, channel change or phone connection will re-evaluate this
+    if (!lastGpsSend)
+        return poll; // retain initial NodeInfo staggering and congestion backoff
+
+    meshtastic_PositionLite pos;
+    if (!nodeDB->copyNodePosition(self->num, pos))
+        return poll;
+    const bool stationary = config.position.fixed_position || positionUnchangedSinceLastSend(pos, false);
+    const uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(
+        config.position.position_broadcast_secs, default_broadcast_interval_secs, numOnlineNodes, TrafficType::POSITION);
+    uint32_t due =
+        effectiveBroadcastIntervalMs(intervalMs, stationary, (uint32_t)default_position_stationary_broadcast_secs * 1000UL);
+    if (config.position.position_broadcast_smart_enabled && getDistanceTraveledSinceLastSend(pos).hasTraveledOverThreshold)
+        due = min(due, minimumTimeThreshold);
+    const uint32_t wait = Throttle::remainingMs(lastGpsSend, due);
+    return wait && static_cast<long>(wait) > poll ? static_cast<long>(wait) : poll;
+}
+#endif
 
 int32_t PositionModule::runOnce()
 {

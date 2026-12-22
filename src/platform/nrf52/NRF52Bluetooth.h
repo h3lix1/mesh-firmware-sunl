@@ -10,6 +10,9 @@ class NRF52Bluetooth : BluetoothApi
     void shutdown();
     void startDisabled();
     void resumeAdvertising();
+#ifdef LR2021_SLEEP_OFFLOAD
+    bool pauseAdvertising();
+#endif
     void clearBonds();
     bool isConnected();
     int getRssi();

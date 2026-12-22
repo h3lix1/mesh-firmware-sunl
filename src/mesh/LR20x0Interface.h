@@ -1,6 +1,9 @@
 #pragma once
 #if RADIOLIB_EXCLUDE_LR2021 != 1
 #include "RadioLibInterface.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "LR2021Offload.h"
+#endif
 
 // After TX_DONE the LR2021 waits in standby for the radio thread to restart RX, which a main-loop hold can stretch. With the
 // readout task, the TX_DONE interrupt has the task restart it instead.
@@ -14,6 +17,9 @@
  */
 template <class T> class LR20x0Interface : public RadioLibInterface
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    friend class LR2021Sleep;
+#endif
   public:
     LR20x0Interface(LockingArduinoHal *hal, RADIOLIB_PIN_TYPE cs, RADIOLIB_PIN_TYPE irq, RADIOLIB_PIN_TYPE rst,
                     RADIOLIB_PIN_TYPE busy);
@@ -31,7 +37,14 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /// Prepare hardware for sleep.  Call this _only_ for deep sleep, not needed for light sleep.
     virtual bool sleep() override;
 
-    bool isIRQPending() override { return lora.getIrqFlags() != 0; }
+    bool isIRQPending() override
+    {
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (lr2021offload::active())
+            return digitalRead(LR2021_IRQ_PIN);
+#endif
+        return lora.getIrqFlags() != 0;
+    }
 
 #ifdef LR20X0_AGC_RESET
     bool resetAGC() override;
@@ -41,7 +54,15 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     /**
      * Specific module instance
      */
+#ifdef LR2021_SLEEP_OFFLOAD
+    struct SleepRadio : T {
+        using T::SPIcommand;
+        using T::T;
+        void invalidateFrequency() { this->freqMHz = 0; }
+    } lora;
+#else
     T lora;
+#endif
 
     int16_t getCurrentRSSI() override;
 
@@ -81,7 +102,15 @@ template <class T> class LR20x0Interface : public RadioLibInterface
     // GetLoraPacketStatus's coding rate accumulates the bitwise OR of every received header's rate since reset,
     // so one frame at another rate corrupts it for the session - it even reports values DS Table 9-4 does not define.
     // The frame was already decoded on its own header's rate, so time received frames on the configured one.
-    uint32_t getPacketTime(uint32_t pl, bool received) override { return computePacketTime(lora, pl, received, false); }
+    uint32_t getPacketTime(uint32_t pl, bool received) override
+    {
+#ifdef LR2021_SLEEP_OFFLOAD
+        // Only the configured timing path is safe while the LR2021 owns SPI.
+        if (lr2021offload::active())
+            return computePacketTime(lora, pl, true, false);
+#endif
+        return computePacketTime(lora, pl, received, false);
+    }
 
     // LR2021 works in both bands. 4 sub-GHz is Table 6-19's row we use; 8 on 2.4 GHz matches SX1280,
     // the other part sharing that band, so one mesh keeps one CW slot.

@@ -845,10 +845,26 @@ void NimbleBluetooth::shutdown()
 #endif
 }
 
-void NimbleBluetooth::deinit()
+#ifdef LR2021_SLEEP_OFFLOAD
+bool NimbleBluetooth::pauseForOffload()
+{
+    if (!isActive())
+        return true;
+    if (!ble_hs_synced() || isConnected() || !BLEDevice::getAdvertising()->stop())
+        return false;
+    // A connection may have won the GAP race while its callback was still queued.
+    delay(15);
+    if (!ble_hs_synced() || isConnected() || bleServer->getConnectedCount())
+        return false;
+    deinit(false);
+    return true;
+}
+#endif
+
+void NimbleBluetooth::deinit(bool releaseMemory)
 {
 #ifdef ARCH_ESP32
-    LOG_INFO("Disable bluetooth until reboot");
+    LOG_INFO("Disable bluetooth%s", releaseMemory ? " until reboot" : " for sleep");
 
     // BLEDevice::deinit() deletes the BLEServer before nimble_port_stop(); doing that with a live
     // connection dispatches synthesized unsubscribe events into the freed server (LoadProhibited),
@@ -876,7 +892,7 @@ void NimbleBluetooth::deinit()
     digitalWrite(BLE_LED, LED_STATE_OFF);
 #endif
 
-    BLEDevice::deinit(true);
+    BLEDevice::deinit(releaseMemory);
     bleServer = nullptr;             // deleted by deinit(); clear the dangling copy
     BatteryCharacteristic = nullptr; // freed by deinit; clear so updateBatteryLevel() won't touch it
     fromNumCharacteristic = nullptr; // freed by deinit; a late onNowHasData() must not notify freed memory

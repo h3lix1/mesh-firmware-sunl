@@ -1,4 +1,5 @@
 #include "RadioLibInterface.h"
+#include "LR2021Offload.h"
 #include "MeshTypes.h"
 #include "NodeDB.h"
 #include "PowerMon.h"
@@ -524,6 +525,10 @@ void RadioLibInterface::resetNoiseFloor()
 
 bool RadioLibInterface::randomBytes(uint8_t *buffer, size_t length)
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::active())
+        return false; // self-SPI owns the bus
+#endif
     if (!buffer || length == 0 || !iface) {
         return false;
     }
@@ -583,6 +588,15 @@ void RadioLibInterface::deliverPendingIrqFromPoll(PendingISR cause)
 
 void RadioLibInterface::onNotify(uint32_t notification)
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::active()) {
+        if (notification != TRANSMIT_DELAY_COMPLETED)
+            return;
+        lr2021offload::setRequested(false);
+    }
+    if (notification == ISR_TX)
+        lr2021offload::checkTx();
+#endif
     // Frames the readout task captured whose ISR_RX a later notification overwrote. Deliver them, and re-arm as ISR_RX
     // would unless this thread has moved the radio on.
     if (notification != ISR_RX && deliverCapturedFrames() && isReceiving)

@@ -37,6 +37,9 @@ class DeviceTelemetryModule : private concurrency::OSThread,
     virtual bool handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *p) override;
     virtual meshtastic_MeshPacket *allocReply() override;
     virtual int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
     /**
      * Send our Telemetry into the mesh
      */

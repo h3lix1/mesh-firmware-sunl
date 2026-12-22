@@ -87,6 +87,10 @@ class NextHopRouter : public FloodingRouter
      *
      */
     NextHopRouter();
+#ifdef LR2021_SLEEP_OFFLOAD
+    // Implicit ACKs are overheard relays and would not match the direct-only mailbox.
+    bool hasPendingAck() const override { return !pending.empty(); }
+#endif
 
     /**
      * Send a packet

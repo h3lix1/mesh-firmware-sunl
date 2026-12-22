@@ -6,7 +6,10 @@ class NimbleBluetooth : BluetoothApi
   public:
     void setup();
     void shutdown();
-    void deinit();
+    void deinit(bool releaseMemory = true);
+#ifdef LR2021_SLEEP_OFFLOAD
+    bool pauseForOffload();
+#endif
     void clearBonds();
     bool isActive();
     bool isConnected();

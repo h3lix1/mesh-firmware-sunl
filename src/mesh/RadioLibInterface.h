@@ -109,6 +109,9 @@ class STM32WLx_ModuleWrapper : public STM32WLx_Module
 
 class RadioLibInterface : public RadioInterface, protected concurrency::NotifiedWorkerThread
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    friend class LR2021Sleep;
+#endif
     MeshPacketQueue txQueue = MeshPacketQueue(MAX_TX_QUEUE);
 
   protected:

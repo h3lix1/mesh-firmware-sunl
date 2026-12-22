@@ -1,4 +1,7 @@
 #include "HopScalingModule.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "SafeFile.h"
 #include "meshUtils.h"
 
@@ -407,6 +410,14 @@ void HopScalingModule::updateCongestion()
         LOG_INFO("[HOPSCALE] Congestion %s, util %u%%", congested ? "on" : "off", static_cast<unsigned>(utilizationAvg));
     }
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long HopScalingModule::tillRun(unsigned long time)
+{
+    canSleep = lr2021power::quiet();
+    return OSThread::tillRun(time);
+}
+#endif
 
 int32_t HopScalingModule::runOnce()
 {

@@ -41,7 +41,10 @@ static const Module::RfSwitchMode_t lr20x0_rfswitch_table[] = {
 };
 #endif
 
-#ifdef LR2021_CUSTOM_PA_TABLE
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "LR2021Offload.h"
+#include "LR2021SleepPa.h"
+#elif defined(LR2021_CUSTOM_PA_TABLE)
 #include "pa_table.h"
 #endif
 
@@ -255,12 +258,19 @@ template <typename T> bool LR20x0Interface<T>::init()
         startReceive(); // start receiving
     }
 
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (res == RADIOLIB_ERR_NONE)
+        lr2021offload::attach(this);
+#endif
     lr20x0LastFreqMHz = getFreq();
     return res == RADIOLIB_ERR_NONE;
 }
 
 template <typename T> bool LR20x0Interface<T>::reconfigure()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    lr2021offload::setRequested(false);
+#endif
     // A readout between these calls would clear the flags they set up, or move the chip out from under them
     RadioSequence seq(this);
     // Propagated to the return value below, separately from the chip-programming outcome, so a
@@ -418,6 +428,9 @@ template <typename T> bool LR20x0Interface<T>::fullBegin(float freq)
 
         delay(10); // same TCXO settle window as init()
 
+#ifdef LR2021_SLEEP_OFFLOAD
+        lora.invalidateFrequency(); // force front-end calibration after a hardware reset
+#endif
         rxArmedContinuous = false; // begin() resets the chip
         int res = lora.begin(freq, bw, sf, cr, syncWord, power, preambleLength, tcxoVoltage);
         if (res == RADIOLIB_ERR_SPI_CMD_FAILED) {
@@ -499,7 +512,12 @@ template <typename T> void LR20x0Interface<T>::applyRegulator()
 {
     // SetRegMode is refused outside STBY_RC (DS 6.3.18), and init() has already moved a TCXO board to STBY_XOSC
     int16_t regRes = lora.standby(RADIOLIB_LR2021_STANDBY_RC);
-#ifdef LR2021_REGULATOR_LDO
+#ifdef LR2021_SLEEP_OFFLOAD
+    bool simo = lr2021offload::useDcdc();
+    if (regRes == RADIOLIB_ERR_NONE)
+        regRes = simo ? lora.setRegulatorDCDC() : lora.setRegulatorLDO();
+    const char *regName = simo ? "SIMO" : "LDO";
+#elif defined(LR2021_REGULATOR_LDO)
     // For modules built without the SIMO inductor on LXA/LXB
     if (regRes == RADIOLIB_ERR_NONE)
         regRes = lora.setRegulatorLDO();
@@ -514,6 +532,15 @@ template <typename T> void LR20x0Interface<T>::applyRegulator()
     const int16_t statusRes = module.spiConfig.checkStatusCb(&module);
     if (regRes == RADIOLIB_ERR_NONE)
         regRes = statusRes;
+#endif
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (simo && regRes != RADIOLIB_ERR_NONE) {
+        lr2021offload::regulatorFailure();
+        regRes = lora.standby(RADIOLIB_LR2021_STANDBY_RC);
+        if (regRes == RADIOLIB_ERR_NONE)
+            regRes = lora.setRegulatorLDO();
+        regName = "LDO";
+    }
 #endif
     if (regRes != RADIOLIB_ERR_NONE)
         LOG_WARN("LR20x0 set %s regulator %s%d", regName, radioLibErr, regRes);
@@ -869,6 +896,9 @@ template <typename T> bool LR20x0Interface<T>::resetAGC()
 
 template <typename T> bool LR20x0Interface<T>::sleep()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    lr2021offload::setRequested(false);
+#endif
     // \todo Display actual typename of the adapter, not just `LR20x0`
     LOG_DEBUG_RADIO("LR20x0 entering sleep mode");
     // trySetStandby() and the sleep command below are one sequence: a readout landing between them talks to a chip

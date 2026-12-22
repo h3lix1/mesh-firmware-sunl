@@ -3,6 +3,9 @@
 #include <vector>
 
 #include "configuration.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #if !MESHTASTIC_EXCLUDE_GPS
 #include "Default.h"
 #include "GPS.h"
@@ -1765,6 +1768,16 @@ void setGgaAltitude(meshtastic_Position &p, TinyGPSAltitude &altitude, TinyGPSAl
     p.altitude_hae = altitude.meters() + p.altitude_geoidal_separation;
     p.altitude = altitude.meters();
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long GPS::tillRun(unsigned long time)
+{
+    // The receiver has its own next-search deadline, including predicted lock time and failure backoff.
+    if (enabled && GPSInitFinished && lr2021power::quiet() && (powerState == GPS_SOFTSLEEP || powerState == GPS_HARDSLEEP))
+        return config.position.fixed_position ? INT32_MAX : static_cast<long>(scheduling.msUntilNextSearch());
+    return OSThread::tillRun(time);
+}
+#endif
 
 int32_t GPS::runOnce()
 {

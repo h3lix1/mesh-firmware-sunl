@@ -1,11 +1,22 @@
 #if !MESHTASTIC_EXCLUDE_STATUS
 
 #include "StatusMessageModule.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "ProtobufModule.h"
 
 StatusMessageModule *statusMessageModule;
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long StatusMessageModule::tillRun(unsigned long time)
+{
+    canSleep = lr2021power::quiet() && (!moduleConfig.has_statusmessage || !moduleConfig.statusmessage.node_status[0]);
+    return OSThread::tillRun(time);
+}
+#endif
 
 int32_t StatusMessageModule::runOnce()
 {

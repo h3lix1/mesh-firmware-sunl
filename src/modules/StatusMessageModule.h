@@ -21,6 +21,9 @@ class StatusMessageModule : public SinglePortModule, private concurrency::OSThre
     }
 
     virtual int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
 
   protected:
     /** Called to handle a particular incoming message. The cached most-recent

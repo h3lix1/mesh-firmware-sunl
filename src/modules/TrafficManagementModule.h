@@ -118,6 +118,9 @@ class TrafficManagementModule : public MeshModule, private concurrency::OSThread
     bool wantPacket(const meshtastic_MeshPacket *p) override { return true; }
     /// 60 s maintenance sweep: expire timed state, saturate tick stamps, reconcile with NodeDB.
     int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
     /// Clear all per-node traffic state (protected for test shims).
     void flushCache();
     /// Test introspection: the cached role for `node`, or -1 when it has no entry

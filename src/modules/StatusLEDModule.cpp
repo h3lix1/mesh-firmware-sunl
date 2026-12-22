@@ -3,6 +3,9 @@
 #include "configuration.h"
 #include "mesh/RadioInterface.h"
 #include "mesh/Throttle.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include <Arduino.h>
 
 /*
@@ -49,6 +52,9 @@ int StatusLEDModule::handleStatusUpdate(const meshtastic::Status *arg)
 {
     switch (arg->getStatusType()) {
     case STATUS_TYPE_POWER: {
+#ifdef LR2021_SLEEP_OFFLOAD
+        const auto previous = power_state;
+#endif
         if (powerStatus->getHasUSB() || powerStatus->getIsCharging()) {
             power_state = charging;
             if (powerStatus->getBatteryChargePercent() >= 100) {
@@ -61,6 +67,12 @@ int StatusLEDModule::handleStatusUpdate(const meshtastic::Status *arg)
                 power_state = critical;
             }
         }
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (previous != power_state) {
+            doing_fast_blink = false;
+            refreshForOffload();
+        }
+#endif
         break;
     }
     case STATUS_TYPE_BLUETOOTH: {
@@ -103,6 +115,9 @@ int StatusLEDModule::handleLoRaRx(uint32_t)
     digitalWrite(LED_LORA, LED_STATE_ON);
     LORA_LED_state = LED_STATE_ON;
     LORA_LED_starttime = millis();
+#ifdef LR2021_SLEEP_OFFLOAD
+    canSleep = false;
+#endif
     setIntervalFromNow(LORA_RX_LED_FLASH_MS);
     return 0;
 }
@@ -111,6 +126,12 @@ int StatusLEDModule::handleLoRaRx(uint32_t)
 int32_t StatusLEDModule::runOnce()
 {
     my_interval = 1000;
+#ifdef LR2021_SLEEP_OFFLOAD
+    const bool parked = lr2021power::quiet();
+    canSleep = parked;
+#else
+    constexpr bool parked = false;
+#endif
 
     if (power_state == charging) {
 #ifndef POWER_LED_HARDWARE_BLINKS_WHILE_CHARGING
@@ -139,9 +160,28 @@ int32_t StatusLEDModule::runOnce()
         CHARGE_LED_state = LED_STATE_OFF;
 #endif
     }
-// If we want a LED to be dedicated to the simple hearbeat, we can use that instead of the charge LED
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (parked) {
+        // VBUS status can lag cable removal. Extinguish a stale charging indication before sleeping.
+        if (power_state != critical || !doing_fast_blink)
+            CHARGE_LED_state = LED_STATE_OFF;
+        if (power_state == critical && !config.device.led_heartbeat_disabled) {
+            canSleep = false;
+            if (!doing_fast_blink)
+                my_interval = Throttle::remainingMs(POWER_LED_starttime, 30000);
+        }
+    }
+#endif
+
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(MESH_TRACKER_X1)
+    const bool awakeIndicator = config.power.is_power_saving && !config.device.led_heartbeat_disabled;
+#else
+    constexpr bool awakeIndicator = false;
+#endif
+    const bool heartbeat = !awakeIndicator && !parked && power_state != charging && power_state != charged && !doing_fast_blink &&
+                           !config.device.led_heartbeat_disabled;
 #if defined(LED_HEARTBEAT)
-    if (power_state != charging && power_state != charged && !doing_fast_blink && !config.device.led_heartbeat_disabled) {
+    if (heartbeat) {
         if (HEARTBEAT_LED_state == LED_STATE_ON) {
             HEARTBEAT_LED_state = LED_STATE_OFF;
             my_interval = 999;
@@ -155,7 +195,7 @@ int32_t StatusLEDModule::runOnce()
         digitalWrite(LED_HEARTBEAT, HEARTBEAT_LED_state);
     }
 #else
-    if (power_state != charging && power_state != charged && !doing_fast_blink && !config.device.led_heartbeat_disabled) {
+    if (heartbeat) {
         if (CHARGE_LED_state == LED_STATE_ON) {
             CHARGE_LED_state = LED_STATE_OFF;
             my_interval = 999;
@@ -166,7 +206,7 @@ int32_t StatusLEDModule::runOnce()
     }
 #endif
 #ifdef LED_PAIRING
-    if (!config.bluetooth.enabled || Throttle::hasElapsed(PAIRING_LED_starttime, 30 * 1000) || doing_fast_blink) {
+    if (parked || !config.bluetooth.enabled || Throttle::hasElapsed(PAIRING_LED_starttime, 30 * 1000) || doing_fast_blink) {
         PAIRING_LED_state = LED_STATE_OFF;
     } else if (ble_state == unpaired) {
         if (slowTrack) {
@@ -220,7 +260,10 @@ int32_t StatusLEDModule::runOnce()
 #ifdef LED_POWER
 #ifdef LED_POWER_CRITICAL
     if (LED_POWER != LED_POWER_CRITICAL) {
-        if (power_state == critical) {
+        if (awakeIndicator) {
+            // LR2021Power owns green until power saving or the diagnostic is turned off.
+            digitalWrite(LED_POWER_CRITICAL, power_state == critical ? CHARGE_LED_state : LED_STATE_OFF);
+        } else if (power_state == critical) {
             digitalWrite(LED_POWER, 0);
             digitalWrite(LED_POWER_CRITICAL, CHARGE_LED_state);
         } else {
@@ -276,8 +319,12 @@ int32_t StatusLEDModule::runOnce()
         if (elapsed >= LORA_RX_LED_FLASH_MS) {
             digitalWrite(LED_LORA, LED_STATE_OFF);
             LORA_LED_state = LED_STATE_OFF;
-        } else if ((uint32_t)my_interval > LORA_RX_LED_FLASH_MS - elapsed) {
-            my_interval = LORA_RX_LED_FLASH_MS - elapsed;
+        } else {
+#ifdef LR2021_SLEEP_OFFLOAD
+            canSleep = false;
+#endif
+            if ((uint32_t)my_interval > LORA_RX_LED_FLASH_MS - elapsed)
+                my_interval = LORA_RX_LED_FLASH_MS - elapsed;
         }
     }
 #endif

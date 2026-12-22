@@ -1,4 +1,7 @@
 #include "TrafficManagementModule.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "UptimeClock.h"
 
 #if HAS_TRAFFIC_MANAGEMENT
@@ -1194,6 +1197,14 @@ ProcessMessage TrafficManagementModule::handleReceived(const meshtastic_MeshPack
 // =============================================================================
 // Periodic Maintenance
 // =============================================================================
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long TrafficManagementModule::tillRun(unsigned long time)
+{
+    canSleep = lr2021power::quiet();
+    return OSThread::tillRun(time);
+}
+#endif
 
 int32_t TrafficManagementModule::runOnce()
 {

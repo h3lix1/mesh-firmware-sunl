@@ -13,6 +13,10 @@
 #include "NodeDB.h"
 #include "PowerFSM.h"
 #include "PowerMon.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "mesh/LR2021Offload.h"
+#include "power/LR2021Power.h"
+#endif
 #include "RadioLibInterface.h"
 #include "ReliableRouter.h"
 #include "TransmitHistory.h"
@@ -1557,7 +1561,12 @@ void loop()
     power->powerCommandsCheck();
     nodeDB->saveNodeDatabaseIfDirty();
 
+#ifdef LR2021_SLEEP_OFFLOAD
+    lr2021power::update();
+    if (RadioLibInterface::instance != nullptr && !lr2021offload::active()) {
+#else
     if (RadioLibInterface::instance != nullptr) {
+#endif
         static uint32_t lastRadioMissedIrqPoll;
         if (!Throttle::isWithinTimespanMs(lastRadioMissedIrqPoll, 1000)) {
             lastRadioMissedIrqPoll = millis();
@@ -1656,6 +1665,10 @@ void loop()
         // IRQ poll latency stays bounded (RX/TX-done is detected by polling).
         emscripten_sleep(delayMsec > 50 ? 50 : delayMsec);
 #else
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (lr2021power::idle(delayMsec))
+            return;
+#endif
         mainDelay.delay(delayMsec);
 #endif
     }

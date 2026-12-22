@@ -78,6 +78,9 @@ class Router : protected concurrency::OSThread, protected PacketHistory
      *
      */
     Router();
+#ifdef LR2021_SLEEP_OFFLOAD
+    virtual bool hasPendingAck() const { return false; }
+#endif
 
     /**
      * Currently we only allow one interface, that may change in the future

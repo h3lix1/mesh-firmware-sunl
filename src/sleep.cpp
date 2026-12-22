@@ -9,6 +9,11 @@
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "PowerMon.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "UptimeClock.h"
+#include "mesh/LR2021Offload.h"
+#include "power/LR2021Power.h"
+#endif
 #include "RadioLibInterface.h"
 #include "TransmitHistory.h"
 #include "detect/LoRaRadioType.h"
@@ -503,6 +508,10 @@ static void restoreLoraIrqPin(gpio_num_t pin)
     gpio_set_intr_type(pin, GPIO_INTR_POSEDGE);
     gpio_intr_enable(pin);
     // The edge that woke us was consumed by the sleep; deliver an IRQ that is already pending.
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::active())
+        return; // The main loop reads the latched mailbox, not RadioLib's RX FIFO.
+#endif
     if (gpio_get_level(pin) == 1 && RadioLibInterface::instance)
         RadioLibInterface::instance->pollMissedIrqs();
 }
@@ -528,7 +537,14 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
     return ESP_SLEEP_WAKEUP_TIMER;
 #endif
 
-    waitEnterSleep(false, false);
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::active()) {
+        // The main scheduler must drain pending TX. Never block it waiting for a veto to clear.
+        if (!doPreflightSleep() || loraWakeIrqAsserted())
+            return ESP_SLEEP_WAKEUP_UNDEFINED;
+    } else
+#endif
+        waitEnterSleep(false, false);
     notifyLightSleep.notifyObservers(NULL); // Button interrupts are detached here
 
     uint64_t sleepUsec = sleepMsec * 1000LL;
@@ -661,7 +677,15 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
             LOG_WARN("LoRa IRQ stuck high, sleep with LoRa wake disarmed");
             disarmLoraWake();
         }
+#ifdef LR2021_SLEEP_OFFLOAD
+        const bool measuring = lr2021offload::active();
+        const uint64_t before = measuring ? Time::getMicrosMonotonic() : 0;
+#endif
         res = esp_light_sleep_start();
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (measuring && res == ESP_OK)
+            lr2021power::recordSleep(before, Time::getMicrosMonotonic(), esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER);
+#endif
     }
     if (res != ESP_OK) {
         LOG_ERROR("esp_light_sleep_start result %d", res);
@@ -681,6 +705,10 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
 #if HAS_BUTTON || defined(BUTTON_PIN)
     // Disable wake-on-button interrupt. Re-attach normal button-interrupts
     if (espBtnPin2 != 0xFF) {
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (lr2021offload::active() && !gpio_get_level((gpio_num_t)espBtnPin2))
+            lr2021power::buttonEdge();
+#endif
         gpio_wakeup_disable((gpio_num_t)espBtnPin2);
         // The level type would outlive the sleep and storm once any pinMode() re-enables the pin's interrupt.
         gpio_set_intr_type((gpio_num_t)espBtnPin2, GPIO_INTR_DISABLE);
@@ -733,7 +761,10 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
         power->setIntervalFromNow(0);
         runASAP = true;
     } else {
-        LOG_INFO("Exit light sleep cause: %d", cause);
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (!lr2021offload::active())
+#endif
+            LOG_INFO("Exit light sleep cause: %d", cause);
     }
 
     return cause;
@@ -802,7 +833,10 @@ void enableLoraInterrupt()
     }
 #endif
 #if defined(LORA_CS) && (LORA_CS != RADIOLIB_NC) && !defined(ELECROW_PANEL)
-    gpio_pullup_en((gpio_num_t)LORA_CS);
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (!lr2021offload::active()) // PRAM drives NSS through weak pulls in sleep.
+#endif
+        gpio_pullup_en((gpio_num_t)LORA_CS);
 #endif
 
 #if HAS_LORA_FEM
@@ -810,7 +844,10 @@ void enableLoraInterrupt()
 #endif
 
     if (loraDio1 >= 0 && radioType != RF95_RADIO) {
-        LOG_INFO("Wake on LoRa DIO1 (GPIO%02d) gpio interrupt", loraDio1);
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (!lr2021offload::active())
+#endif
+            LOG_INFO("Wake on LoRa DIO1 (GPIO%02d) gpio interrupt", loraDio1);
         armLoraWakePin((gpio_num_t)loraDio1);
     }
 

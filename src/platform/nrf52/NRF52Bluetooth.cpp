@@ -339,6 +339,20 @@ void setupMeshService(void)
 // False if Bluefruit.begin() failed: Bluefruit is then unusable, and Advertising.start() faults on a timer that
 // was never created. nrf52Bluetooth is set all the same, so PowerFSM keeps calling in here.
 static bool bleStarted = false;
+#ifdef LR2021_SLEEP_OFFLOAD
+bool NRF52Bluetooth::pauseAdvertising()
+{
+    if (!bleStarted)
+        return true;
+    if (Bluefruit.connected())
+        return false;
+    if (Bluefruit.Advertising.isRunning() && !Bluefruit.Advertising.stop())
+        return false;
+    // Do not disconnect or replace the pairing callback if a link raced the timeout.
+    return !Bluefruit.connected();
+}
+#endif
+
 void NRF52Bluetooth::shutdown()
 {
     if (!bleStarted)

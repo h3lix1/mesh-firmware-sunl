@@ -118,7 +118,12 @@ extern "C" {
 #define LR2021_DIO3_TCXO_VOLTAGE 1.6
 // #define LR2021_DIO_AS_RF_SWITCH
 // SIMO inductor on LXA/LXB not confirmed; drop this to run DC-DC once it is.
+#ifdef LR2021_SLEEP_OFFLOAD
+#define LR2021_HAS_DCDC 1
+#define LR2021_CUSTOM_PA_TABLE
+#else
 #define LR2021_REGULATOR_LDO
+#endif
 
 // GPS
 #define HAS_GPS 1

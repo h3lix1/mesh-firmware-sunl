@@ -6,6 +6,9 @@
 #include "configuration.h"
 #include "main.h"
 #include "mesh/Throttle.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 
 namespace concurrency
 {
@@ -26,6 +29,10 @@ class PowerFSMThread : public OSThread
         /// cpu for serial rx - FIXME)
         const State *state = powerFSM.getState();
         canSleep = (state != &statePOWER) && (state != &stateSERIAL);
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (lr2021power::quiet())
+            canSleep = true; // a stale serial state must not schedule 100 ms polls on battery
+#endif
 
         if (powerStatus->getHasUSB()) {
             timeLastPowered = millis();

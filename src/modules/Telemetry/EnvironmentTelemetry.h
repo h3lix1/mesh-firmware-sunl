@@ -70,6 +70,9 @@ class EnvironmentTelemetryModule : private concurrency::OSThread,
     */
     virtual bool handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *p) override;
     virtual int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
     uint32_t msUntilNextSend() override;
     /** Called to get current Environment telemetry data
     @return true if it contains valid data
@@ -95,6 +98,9 @@ class EnvironmentTelemetryModule : private concurrency::OSThread,
     bool shouldKeepCurrentRemoteDisplay() const;
     bool shouldDisplayRemoteNode(NodeNum nodeNum) const;
 
+#ifdef LR2021_SLEEP_OFFLOAD
+    uint32_t nextSensorDelay = 0;
+#endif
     bool firstTime = 1;
     // IAQ banner state. Members rather than a function-local static so the cooldown is
     // reachable from a test and the band can gate escalation.

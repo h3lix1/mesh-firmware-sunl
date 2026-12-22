@@ -1,4 +1,5 @@
 #include "Channels.h"
+#include "LR2021Offload.h"
 
 #include "CryptoEngine.h"
 #include "Default.h"
@@ -377,6 +378,9 @@ bool Channels::ensurePrimary()
 
 void Channels::onConfigChanged()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    lr2021offload::channelsChanged();
+#endif
     // Make sure the phone hasn't mucked anything up. Settle the primary first: fixupChannel()
     // hashes through getKey(), which follows a keyless secondary to primaryIndex.
     ensurePrimary();
@@ -416,6 +420,9 @@ meshtastic_Channel &Channels::getByName(const char *chName)
 
 void Channels::setChannel(const meshtastic_Channel &c)
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    lr2021offload::channelsChanged();
+#endif
     meshtastic_Channel &old = getByIndex(c.index);
 
     // if this is the new primary, demote any existing roles

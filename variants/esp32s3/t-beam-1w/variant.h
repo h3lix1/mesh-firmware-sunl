@@ -28,9 +28,13 @@
 #define SPI_CS 10
 
 // SD Card
+#ifndef LR2021_SLEEP_OFFLOAD
 #define HAS_SDCARD
 #define SDCARD_USE_SPI1
+#endif
+#ifndef SDCARD_CS
 #define SDCARD_CS SPI_CS
+#endif
 
 #define LORA_SCK SPI_SCK
 #define LORA_MISO SPI_MISO
@@ -42,8 +46,10 @@
 
 // The board ships with an SX1262, LR1121 or LR2021 module on the same pins; initLoRa() probes them
 // in that order and keeps whichever answers.
+#ifndef LR2021_SLEEP_OFFLOAD
 #define USE_SX1262
 #define USE_LR1121
+#endif
 #define USE_LR2021
 
 // CRITICAL: Radio power enable - MUST be HIGH before lora.begin()!
@@ -82,7 +88,14 @@
 #define LR2021_POWER_EN SX126X_POWER_EN
 #define LR2021_DIO3_TCXO_VOLTAGE 3.0f
 #define LR2021_DIO_AS_RF_SWITCH // PA/LNA switching on radio DIO5-DIO8, see rfswitch.h
+#ifdef LR2021_SLEEP_OFFLOAD
+#define LR2021_HAS_DCDC 1
+#define LR2021_CUSTOM_PA_TABLE
+// XY16E3AXP33: prefer <16 dBm chip drive for margin. +16 passed once, +17 tripped PA protection and LDO fallback.
+#define LR2021_MAX_POWER 16
+#else
 #define LR2021_MAX_POWER 22
+#endif
 // LilyGO: more than 8 dBm into the 2.4 GHz PA can permanently damage it.
 #define LR2021_MAX_POWER_HF 8
 #endif

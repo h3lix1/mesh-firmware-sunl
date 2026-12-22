@@ -1,5 +1,6 @@
 #include "NextHopRouter.h"
 #include "Default.h"
+#include "LR2021Offload.h"
 #include "MeshTypes.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
@@ -29,6 +30,10 @@ NextHopRouter::NextHopRouter() {}
 
 bool NextHopRouter::relayOpaquePacket(const meshtastic_MeshPacket *p)
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::textOnly())
+        return false;
+#endif
     // Opaque traffic never reaches PacketHistory, NodeDB, modules, phone, or ACK handling (a PKI DM still
     // goes to MQTT). Relay only from the immutable outer routing header and let hop exhaustion bound it.
     const auto mode = config.device.rebroadcast_mode;
@@ -246,6 +251,12 @@ void NextHopRouter::sniffReceived(const meshtastic_MeshPacket *p, const meshtast
 /* Check if we should be rebroadcasting this packet if so, do so. */
 bool NextHopRouter::perhapsRebroadcast(const meshtastic_MeshPacket *p)
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021offload::textOnly() && (p->which_payload_variant != meshtastic_MeshPacket_decoded_tag ||
+                                      (p->decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP &&
+                                       p->decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_COMPRESSED_APP)))
+        return false;
+#endif
 #if USERPREFS_BLOCK_POSITION_ON_EVENT_CHANNEL
     // Never relay coordinate-bearing packets on the event ("everyone") channel.
     // Closes the reliable-retransmit-dupe path that runs before handleReceived().

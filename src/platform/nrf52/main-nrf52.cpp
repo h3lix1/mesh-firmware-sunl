@@ -521,7 +521,7 @@ void nrf52InitSemiHosting()
 
 void nrf52Setup()
 {
-#if GPS_PPS_DISCIPLINE
+#if GPS_PPS_DISCIPLINE || defined(LR2021_SLEEP_OFFLOAD)
     Time::startMicrosClock(); // RTC2: the PPS edge to 30.5 µs instead of 1 ms
 #endif
 #ifdef ADC_V

@@ -218,6 +218,9 @@ class HopScalingModule : private concurrency::OSThread
 
   protected:
     int32_t runOnce() override;
+#ifdef LR2021_SLEEP_OFFLOAD
+    long tillRun(unsigned long time) override;
+#endif
 
   private:
 #ifdef PIO_UNIT_TESTING

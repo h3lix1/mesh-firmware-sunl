@@ -18,6 +18,9 @@
 #include "MessageStore.h"
 #include "NodeDB.h"
 #include "PowerFSM.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "Throttle.h"
 #include "UptimeClock.h"
 #include "WaypointStore.h"
@@ -1434,7 +1437,10 @@ int32_t Power::runOnce()
 // Allows sleep.cpp to configure its own interrupts, which wake the device on user-button press
 int Power::beforeLightSleep(void *unused)
 {
-    LOG_WARN("Detaching power interrupts for sleep");
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (!lr2021power::quiet())
+#endif
+        LOG_WARN("Detaching power interrupts for sleep");
     detachPowerInterrupts();
     return 0; // Indicates success
 }
@@ -1461,6 +1467,11 @@ void Power::attachPowerInterrupts()
         []() {
             power->setIntervalFromNow(0);
             runASAP = true;
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(ARCH_NRF52)
+            lr2021power::powerEdge();
+            BaseType_t higherWake = pdFALSE;
+            concurrency::mainDelay.interruptFromISR(&higherWake);
+#endif
         },
         CHANGE);
 #endif
@@ -1479,7 +1490,11 @@ void Power::attachPowerInterrupts()
         []() {
             power->setIntervalFromNow(0);
             runASAP = true;
-            BaseType_t higherWake = 0;
+#if defined(LR2021_SLEEP_OFFLOAD) && defined(ARCH_NRF52)
+            lr2021power::powerEdge();
+            BaseType_t higherWake = pdFALSE;
+            concurrency::mainDelay.interruptFromISR(&higherWake);
+#endif
         },
         CHANGE);
 #endif

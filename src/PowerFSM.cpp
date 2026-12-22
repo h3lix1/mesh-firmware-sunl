@@ -12,6 +12,9 @@
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "PowerMon.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "UptimeClock.h"
 #include "configuration.h"
 #include "graphics/Screen.h"
@@ -152,6 +155,13 @@ static void lsEnter()
 
 static void lsIdle()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    // The scheduler owns idle between deadlines. Avoid the 30 s chunks after a live role/config change.
+    if (lr2021power::enabled()) {
+        powerFSM.trigger(EVENT_WAKE_TIMER);
+        return;
+    }
+#endif
     // LOG_INFO("lsIdle begin ls_secs=%u", getPref_ls_secs());
 
 #ifdef ARCH_ESP32
@@ -261,6 +271,10 @@ static void lsExit()
 /// scheduling the restart, and a state transition in that window would otherwise bring it back up.
 static void setBluetoothEnableUnlessRestarting()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021power::quiet())
+        return;
+#endif
     if (rebootAtMsec || shutdownAtMsec) {
         LOG_POWERFSM("Skip BLE enable, restart pending");
         return;
@@ -345,6 +359,10 @@ static void powerExit()
 static void onEnter()
 {
     LOG_POWERFSM("State: onEnter");
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (lr2021power::quiet())
+        return;
+#endif
     if (screen)
         screen->setOn(true);
     setBluetoothEnableUnlessRestarting();
@@ -500,7 +518,11 @@ void PowerFSM_setup()
                              config.device.role == meshtastic_Config_DeviceConfig_Role_TAK_TRACKER ||
                              config.device.role == meshtastic_Config_DeviceConfig_Role_SENSOR;
 
-    if ((isRouter || config.power.is_power_saving) && !isWifiAvailable() && !isTrackerOrSensor) {
+    bool useLegacySleep = (isRouter || config.power.is_power_saving) && !isWifiAvailable() && !isTrackerOrSensor;
+#ifdef LR2021_SLEEP_OFFLOAD
+    useLegacySleep &= !lr2021power::enabled();
+#endif
+    if (useLegacySleep) {
         powerFSM.add_timed_transition(&stateNB, &stateLS,
                                       Default::getConfiguredOrDefaultMs(config.power.min_wake_secs, default_min_wake_secs), NULL,
                                       "Min wake timeout");

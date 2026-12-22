@@ -5,6 +5,12 @@
 #include "Default.h"
 #include "NodeDB.h"
 #include "PowerFSM.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "UptimeClock.h"
+#include "mesh/mesh-pb-constants.h"
+#include "power/LR2021Power.h"
+#include "power/LR2021Wake.h"
+#endif
 #include "SerialConsole.h"
 #include "Throttle.h"
 #include "concurrency/LockGuard.h"
@@ -173,6 +179,10 @@ int32_t SerialConsole::runOnce()
 #endif
 
     int32_t delay = runOncePart();
+#ifdef LR2021_SLEEP_OFFLOAD
+    // USB disappears on battery. Let the next scheduled wake service the idle console.
+    canSleep = lr2021power::quiet() && delay > 0;
+#endif
 #if defined(SERIAL_HAS_ON_RECEIVE) || defined(CONFIG_IDF_TARGET_ESP32S2)
     // Nothing wakes the idle sleep for "TX space freed" or a bounded-drain remainder
     // (#11164), so keep polling while the API holds undelivered output.
@@ -334,6 +344,36 @@ bool SerialConsole::handleToRadio(const uint8_t *buf, size_t len)
         usingProtobufs = true;
         canWrite = true;
 
+#ifdef LR2021_SLEEP_OFFLOAD
+        // A private range of USB-only heartbeat nonces. Never use the NodeInfo nonce (1).
+        if (len == 8 && buf[0] == ((meshtastic_ToRadio_heartbeat_tag << 3) | 2) && buf[1] == 6) {
+            meshtastic_Heartbeat beat = {};
+            if (pb_decode_from_bytes(buf + 2, 6, &meshtastic_Heartbeat_msg, &beat) &&
+                (beat.nonce & 0xffffffc0u) == lr2021wake::nonce) {
+#ifdef MESHTASTIC_PHONEAPI_ACCESS_CONTROL
+                if (!getAdminAuthorized())
+                    return false;
+#endif
+                // StreamAPI retains short writes on USB CDC. Only reuse its persistent buffer after draining it.
+                if (!finishPendingFrame())
+                    return false;
+                const auto now = Time::getMicrosMonotonic();
+                lr2021wake::history.finish(now);
+                memset(&fromRadioScratch, 0, sizeof(fromRadioScratch));
+                fromRadioScratch.which_payload_variant = meshtastic_FromRadio_log_record_tag;
+                auto &log = fromRadioScratch.log_record;
+                log.level = meshtastic_LogRecord_Level_INFO;
+                strcpy(log.source, "MTS2");
+                if (lr2021wake::history.page(beat.nonce & 63, now, log.message, sizeof(log.message))) {
+                    const size_t size =
+                        pb_encode_to_bytes(txBuf + 4, meshtastic_FromRadio_size, &meshtastic_FromRadio_msg, &fromRadioScratch);
+                    if (size)
+                        emitTxBuffer(size);
+                }
+                return false;
+            }
+        }
+#endif
         return StreamAPI::handleToRadio(buf, len);
     } else {
         return false;

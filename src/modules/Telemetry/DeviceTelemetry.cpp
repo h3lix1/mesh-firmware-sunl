@@ -10,6 +10,9 @@
 #include "TransmitHistory.h"
 #include "UptimeClock.h"
 #include "configuration.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "gps/RTC.h"
 #include "main.h"
 #include "memGet.h"
@@ -19,6 +22,24 @@
 
 #define MAGIC_USB_BATTERY_LEVEL 101
 static constexpr uint16_t TX_HISTORY_KEY_DEVICE_TELEMETRY = 0x8001;
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long DeviceTelemetryModule::tillRun(unsigned long time)
+{
+    const long poll = OSThread::tillRun(time);
+    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution)
+        return poll;
+    if (!moduleConfig.telemetry.device_telemetry_enabled)
+        return INT32_MAX;
+    const uint32_t last = transmitHistory ? transmitHistory->getLastSentToMeshMillis(TX_HISTORY_KEY_DEVICE_TELEMETRY) : 0;
+    const uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(moduleConfig.telemetry.device_update_interval,
+                                                                        default_telemetry_broadcast_interval_secs, numOnlineNodes,
+                                                                        TrafficType::TELEMETRY);
+    const uint32_t wait = last ? Throttle::remainingMs(last, intervalMs) : 0;
+    return wait && static_cast<long>(wait) > poll ? static_cast<long>(wait)
+                                                  : poll; // preserve startup delay and retry on airtime limits
+}
+#endif
 
 int32_t DeviceTelemetryModule::runOnce()
 {

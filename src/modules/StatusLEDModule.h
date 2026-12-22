@@ -48,6 +48,13 @@ class StatusLEDModule : private concurrency::OSThread
 #endif
 
     void setPowerLED(bool);
+#ifdef LR2021_SLEEP_OFFLOAD
+    void refreshForOffload()
+    {
+        canSleep = false;
+        setIntervalFromNow(0);
+    }
+#endif
 
 #ifdef NEOPIXEL_STATUS_POWER_PIN
     Adafruit_NeoPixel powerPixel = Adafruit_NeoPixel(1, NEOPIXEL_STATUS_POWER_PIN, NEOPIXEL_STATUS_TYPE);

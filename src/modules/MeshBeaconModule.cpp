@@ -1,4 +1,7 @@
 #include "MeshBeaconModule.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 #include "Default.h"
 #include "DisplayFormatters.h"
 #include "NodeDB.h"
@@ -819,6 +822,14 @@ void MeshBeaconBroadcastModule::sendBeacon()
         }
     }
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+long MeshBeaconBroadcastModule::tillRun(unsigned long time)
+{
+    canSleep = lr2021power::quiet() && !(moduleConfig.mesh_beacon.flags & MESH_BEACON_FLAG_BROADCAST_ENABLED);
+    return OSThread::tillRun(time);
+}
+#endif
 
 int32_t MeshBeaconBroadcastModule::runOnce()
 {

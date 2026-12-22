@@ -135,6 +135,10 @@ class AirTime : private concurrency::OSThread
 
   public:
     AirTime();
+#ifdef LR2021_SLEEP_OFFLOAD
+    // Reads and writes advance the elapsed-time buckets. Defer the maintenance tick to an existing wake.
+    void setOffloadQuiet(bool quiet) { canSleep = quiet; }
+#endif
 
     void logAirtime(reportTypes reportType, uint32_t airtime_ms);
     float channelUtilizationPercent();

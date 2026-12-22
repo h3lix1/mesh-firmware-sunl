@@ -1,5 +1,8 @@
 #include "UptimeClock.h"
 #include "configuration.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "power/LR2021Power.h"
+#endif
 
 #if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR
 
@@ -419,6 +422,22 @@ uint32_t EnvironmentTelemetryModule::msUntilNextSend()
     return lastTelemetry ? Throttle::remainingMs(lastTelemetry, intervalMs) : 0;
 }
 
+#ifdef LR2021_SLEEP_OFFLOAD
+long EnvironmentTelemetryModule::tillRun(unsigned long time)
+{
+    const long poll = OSThread::tillRun(time);
+    if (!enabled || !lr2021power::quiet() || !nextSensorDelay || sleepOnNextExecution || immediateSendRequested)
+        return poll;
+    const uint32_t wait = msUntilNextSend();
+    if (!wait)
+        return poll;
+    // Respect sensor conversion deadlines even with no phone listening.
+    const uint32_t sensorWait = Throttle::remainingMs(last_run, nextSensorDelay);
+    const long deadline = min(wait, sensorWait);
+    return deadline > poll ? deadline : poll;
+}
+#endif
+
 int32_t EnvironmentTelemetryModule::runOnce()
 {
     if (sleepOnNextExecution == true) {
@@ -530,6 +549,9 @@ int32_t EnvironmentTelemetryModule::runOnce()
         // while the TX is still on air
         return FIVE_SECONDS_MS;
     }
+#ifdef LR2021_SLEEP_OFFLOAD
+    nextSensorDelay = result;
+#endif
     return min(sendToPhoneIntervalMs, result);
 }
 
