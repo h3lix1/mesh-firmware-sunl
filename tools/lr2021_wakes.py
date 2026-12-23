@@ -219,10 +219,18 @@ def format_report(report):
         ("sessions", "Radio arms"),
         ("relays", "Relays"),
         ("errors", "Errors"),
+        ("air_errors", "Skipped airtime reports"),
+        ("offload_ms", "Imported airtime ms"),
     )
     counters = [f"{label}: {s[key]}" for key, label in diagnostics if key in s]
     if counters:
         lines.append("     ".join(counters))
+    if all(k in s for k in ("ch_ppm", "mean_ppm", "tx_ppm")):
+        lines.append(
+            f"Channel 60 s {s['ch_ppm']/10000:.4f}%     "
+            f"Channel since boot {s['mean_ppm']/10000:.4f}%     "
+            f"TX last hour {s['tx_ppm']/10000:.4f}%"
+        )
     peripherals = (
         ("gps_uart", "GPS UART"),
         ("gps_en", "GPS main"),

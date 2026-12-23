@@ -16,7 +16,7 @@ install:
         mov_s   r0, 2
         j_s     [blink]
 
-; 2: returns 'M' 'T' 'S' '2'
+; 2: returns 'M' 'T' 'S' '3' (airtime-aware host)
 hello:
         ld_s    r3, [r2, 4]
         mov_s   r12, 0x4D
@@ -25,7 +25,7 @@ hello:
         stb_s   r12, [r3, 1]
         mov_s   r12, 0x53
         stb_s   r12, [r3, 2]
-        mov_s   r12, 0x32
+        mov_s   r12, 0x33
         stb_s   r12, [r3, 3]
         mov_s   r12, 4
         st_s    r12, [r2, 0]

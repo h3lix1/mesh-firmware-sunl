@@ -91,6 +91,7 @@ class PositionModule : public ProtobufModule<meshtastic_Position>, private concu
     /** Does our periodic broadcast */
     virtual int32_t runOnce() override;
 #ifdef LR2021_SLEEP_OFFLOAD
+    bool deferBusyRetry = false;
     long tillRun(unsigned long time) override;
 #endif
 

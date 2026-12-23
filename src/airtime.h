@@ -138,6 +138,16 @@ class AirTime : private concurrency::OSThread
 #ifdef LR2021_SLEEP_OFFLOAD
     // Reads and writes advance the elapsed-time buckets. Defer the maintenance tick to an existing wake.
     void setOffloadQuiet(bool quiet) { canSleep = quiet; }
+
+    // One completed radio session, excluding the mailbox frame logged by the normal receive path.
+    struct OffloadAirtime {
+        uint32_t endSecs;                             // Host uptime at handoff
+        uint32_t busyMs[CHANNEL_UTILIZATION_PERIODS]; // RX + bad RX + TX, newest first, starting at endSecs / 10
+        uint32_t rxMs, badMs, txMs;                   // Entire session, including airtime that aged out of the rings
+        uint32_t relayMs[13] = {};                    // Relay TX only, newest first, starting at endSecs / 300
+    };
+    void mergeOffload(const OffloadAirtime &report);
+    float meanChannelUtilizationPercent(); // Local and imported airtime over uptime since boot
 #endif
 
     void logAirtime(reportTypes reportType, uint32_t airtime_ms);
@@ -204,6 +214,11 @@ class AirTime : private concurrency::OSThread
 
         // Modular rings: index is absolute phase, (uptime secs / period) % N, never age.
         uint32_t channelUtilization[CHANNEL_UTILIZATION_PERIODS] = {0}; // 6 x 10s
+#ifdef LR2021_SLEEP_OFFLOAD
+        uint64_t totalBusyMs = 0;
+        void mergeOffload(const OffloadAirtime &report, const Held &);
+        float meanChannelUtilizationPercent(const Held &);
+#endif
 
         // EMA over channelUtilization, folded in syncNow() once per crossed 10 s bucket so its
         // time constant follows elapsed time rather than how often a caller happens to ask.

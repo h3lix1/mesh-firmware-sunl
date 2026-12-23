@@ -12,6 +12,7 @@
 #include "configuration.h"
 #ifdef LR2021_SLEEP_OFFLOAD
 #include "Power.h"
+#include "modules/LR2021Broadcast.h"
 #include "power/LR2021Power.h"
 #endif
 #include "gps/RTC.h"
@@ -28,17 +29,23 @@ static constexpr uint16_t TX_HISTORY_KEY_DEVICE_TELEMETRY = 0x8001;
 long DeviceTelemetryModule::tillRun(unsigned long time)
 {
     const long poll = OSThread::tillRun(time);
-    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution)
+    canSleep = false;
+    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution) {
+        deferBusyRetry = false;
         return poll;
-    if (!moduleConfig.telemetry.device_telemetry_enabled)
+    }
+    if (!moduleConfig.telemetry.device_telemetry_enabled) {
+        deferBusyRetry = false;
         return INT32_MAX;
+    }
     const uint32_t last = transmitHistory ? transmitHistory->getLastSentToMeshMillis(TX_HISTORY_KEY_DEVICE_TELEMETRY) : 0;
     const uint32_t intervalMs = Default::getConfiguredOrDefaultMsScaled(moduleConfig.telemetry.device_update_interval,
                                                                         default_telemetry_broadcast_interval_secs, numOnlineNodes,
                                                                         TrafficType::TELEMETRY);
     const uint32_t wait = last ? Throttle::remainingMs(last, intervalMs) : 0;
-    return wait && static_cast<long>(wait) > poll ? static_cast<long>(wait)
-                                                  : poll; // preserve startup delay and retry on airtime limits
+    // Preserve the retry cooldown but service it on the next independent wake. A running task must still re-arm the radio.
+    canSleep = deferBusyRetry && !wait && poll > 0;
+    return wait && static_cast<long>(wait) > poll ? static_cast<long>(wait) : poll;
 }
 #endif
 
@@ -47,13 +54,21 @@ int32_t DeviceTelemetryModule::runOnce()
 
     uint32_t lastTelemetry = transmitHistory ? transmitHistory->getLastSentToMeshMillis(TX_HISTORY_KEY_DEVICE_TELEMETRY) : 0;
     bool isImpoliteRole = isSensorOrRouterRole();
-    if (((lastTelemetry == 0) || Throttle::hasElapsed(lastTelemetry, Default::getConfiguredOrDefaultMsScaled(
-                                                                         moduleConfig.telemetry.device_update_interval,
-                                                                         default_telemetry_broadcast_interval_secs,
-                                                                         numOnlineNodes, TrafficType::TELEMETRY))) &&
-        airTime->isTxAllowedChannelUtil(!isImpoliteRole) && airTime->isTxAllowedAirUtil() &&
-        config.device.role != meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN &&
-        moduleConfig.telemetry.device_telemetry_enabled) {
+    const bool due = moduleConfig.telemetry.device_telemetry_enabled &&
+                     config.device.role != meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN &&
+                     (!lastTelemetry || Throttle::hasElapsed(lastTelemetry, Default::getConfiguredOrDefaultMsScaled(
+                                                                                moduleConfig.telemetry.device_update_interval,
+                                                                                default_telemetry_broadcast_interval_secs,
+                                                                                numOnlineNodes, TrafficType::TELEMETRY)));
+#ifdef LR2021_SLEEP_OFFLOAD
+    if (due)
+        lr2021offload::prepareBroadcast();
+#endif
+    const bool channelClear = due && airTime->isTxAllowedChannelUtil(!isImpoliteRole);
+#ifdef LR2021_SLEEP_OFFLOAD
+    deferBusyRetry = due && !channelClear && lr2021power::quiet();
+#endif
+    if (channelClear && airTime->isTxAllowedAirUtil()) {
         sendTelemetry();
         if (transmitHistory)
             transmitHistory->setLastSentToMesh(TX_HISTORY_KEY_DEVICE_TELEMETRY);

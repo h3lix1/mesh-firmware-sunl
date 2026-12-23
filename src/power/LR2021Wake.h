@@ -131,7 +131,8 @@ class History
     Totals all, bins[causeCount] = {};
 
   public:
-    uint32_t sessions = 0, errors = 0, relays = 0;
+    uint32_t sessions = 0, errors = 0, relays = 0, airErrors = 0;
+    uint64_t offloadMs = 0;
 
     // Only successful waits start a new window. Connect time and the initial boot are excluded.
     void wake(uint64_t before, uint64_t after, Cause cause)
@@ -181,6 +182,8 @@ class History
             out.number(" sessions=", sessions);
             out.number(" errors=", errors);
             out.number(" relays=", relays);
+            out.number(" air_errors=", airErrors);
+            out.number(" offload_ms=", offloadMs);
         } else if (index <= causeCount) {
             const auto &v = bins[index - 1];
             out.text(" reason=");

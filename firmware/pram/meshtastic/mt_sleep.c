@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Adapted from Alex Beal's LR2021 on-chip Meshtastic relay and self-SPI work:
 // https://github.com/beala/lr2021-re/tree/2a59dc6e0695a4a837aaf8a736265512a3dca5fe/firmware/pram
-// MTS2 adds host wake, role selection and text filtering for LR2021 ROM 1.24.
+// MTS3 adds host wake, role selection and text filtering for LR2021 ROM 1.24.
 // The MCU owns configuration, local sends, routing responses and authentication.
 // Start only with a freshly reset radio configured for explicit LoRa + CRC.
 // See mt_cmd for the ABI. IRQ events call mt_state in the radio, not the MCU.
@@ -52,11 +52,11 @@ void pads_restore(const u32 *saved);
 #define QA       ((u8 *)0x807908)
 #define KEYS     ((volatile u8 *)0x807C00)
 #define MAIL     ((volatile u8 *)0x807D00)
-#define IGNORE   ((const u32 *)0x807D00) // host stages ignore_incoming here before start
+#define IGNORE   ((const u32 *)0x807D00) // host stages ignores, packet timing and bucket phase here
 #define RS       ((struct rs *)0x807E00)
 #define SEEN     ((u32 *)0x807F00)
 #define NSEEN    64
-#define RUNNING  0x4D545332u
+#define RUNNING  0x4D545333u
 
 enum { S_OFF, S_RX, S_TX };
 enum { MUTE, CLIENT, ROUTER };
@@ -66,14 +66,23 @@ struct counters {
   u32 rssi;
   s32 snr;
 };
+struct usage {
+  u32 busy[6], rx, bad, tx;
+  u32 relay[13]; // this five-minute interval and twelve preceding it
+};
 struct rs {
   struct counters count;
+  struct usage air;
+  u32 base, step, phase;
+  u8 bias, divisor, tx_len, slice;
   u32 running, orig, gate, pads[3], stop;
   u32 me, relay_id, mode, slot, preamble, channel, rounds;
   u32 ignore[3], ignore_mqtt;
   u32 used, now, tick, rng, seen;
 };
 _Static_assert(sizeof(struct counters) == 48, "host status ABI");
+_Static_assert(sizeof(struct usage) == 88, "host airtime ABI");
+_Static_assert(__builtin_offsetof(struct rs, air) == 48, "host air address");
 _Static_assert(sizeof(struct rs) <= 256, "state overlaps seen table");
 
 u32 mt_state(u32 ev);
@@ -293,6 +302,7 @@ static void schedule(struct rs *b) {
 
   u8 t[] = { 0, b->preamble, e->len, 0x02 };
   static const u8 limit[] = { TX_LIMIT >> 16, (u8)(TX_LIMIT >> 8), (u8)TX_LIMIT };
+  b->tx_len = e->len;
   int ok = H_SET_FS(0, 0, 0) == 2;
   H_CLR_TX(0, 0, 0);
   if (ok) ok = fifo_write((const u8 *)(e + 1), e->len, 32) == e->len;
@@ -310,6 +320,32 @@ static void schedule(struct rs *b) {
   rx_start(b, RX_IDLE);
 }
 
+// Reuse the radio's event clock. The final stop ages the window even after a silent tail.
+static void advance(struct rs *b) {
+  u32 t = TICKS, dt = (t - b->tick) & 0xffffffu;
+  b->now += dt;
+  b->tick = t;
+  b->phase += dt;
+  while (b->phase >= 327680u) {
+    b->phase -= 327680u;
+    for (u32 i = 5; i; --i) b->air.busy[i] = b->air.busy[i-1];
+    b->air.busy[0] = 0;
+    if (++b->slice == 30) {
+      b->slice = 0;
+      for (u32 i = 12; i; --i) b->air.relay[i] = b->air.relay[i-1];
+      b->air.relay[0] = 0;
+    }
+  }
+}
+
+// Configured explicit-header LoRa airtime. The MCU supplies the integer coefficients.
+static u32 account(struct rs *b, u32 len, u32 *total) {
+  u32 ms = (b->base + b->step * ((2 * len + b->bias) / b->divisor)) / 4000;
+  b->air.busy[0] += ms;
+  *total += ms;
+  return ms;
+}
+
 u32 mt_state(u32 ev) {
   struct rs *b = RS;
   u32 (*h)(u32) = (u32 (*)(u32))b->orig;
@@ -319,29 +355,43 @@ u32 mt_state(u32 ev) {
     return ev;
   }
   hook(b);
-  u32 t = TICKS;
-  b->now += (t - b->tick) & 0xffffffu;
-  b->tick = t;
+  advance(b);
   u32 s = IRQ;
   if (b->count.state == S_TX) {
     if (!(s & (IRQ_TX_DONE | IRQ_TIMEOUT))) return ev;
     if (s & IRQ_TIMEOUT) fault(b);
-    else b->count.tx++;
+    else {
+      b->count.tx++;
+      b->air.relay[0] += account(b, b->tx_len, &b->air.tx);
+    }
   } else if (s & IRQ_RX_DONE) {
-    if ((s & IRQ_BAD_RX) || !(s & IRQ_HDR)) b->count.crc++;
+    if ((s & (IRQ_HDR_ERR | IRQ_LENGTH)) || !(s & IRQ_HDR)) b->count.crc++;
     else {
       u8 st[10];
       struct resp r = { 0, st };
-      if (H_PKT_LEN(0, 0, &r) != 3) fault(b);
+      if (H_PKT_LEN(0, 0, &r) != 3) {
+        if (s & IRQ_BAD_RX) b->count.crc++; // Optional length for a failed reception must never wake the MCU.
+        else fault(b);
+      }
       else {
         u32 len = st[0] << 8 | st[1];
-        if (H_PKT_STATUS(0, 0, &r) != 3) fault(b);
+        if (len > 255) b->count.crc++;
+        else if (s & IRQ_BAD_RX) {
+          b->count.crc++;
+          account(b, len, &b->air.bad);
+        } else if (H_PKT_STATUS(0, 0, &r) != 3) fault(b);
         // Explicit LoRa permits packets without a payload CRC. Reject these
         // and ambiguous lengths even if the radio did not flag a CRC error.
-        else if (!(st[0] & 0x10) || len != st[1]) b->count.crc++;
+        else if (!(st[0] & 0x10) || len != st[1]) {
+          b->count.crc++;
+          if (len == st[1]) account(b, len, &b->air.bad);
+        }
         else {
           b->count.rx++;
+          u32 mailed = b->count.mailed;
           handle(b, (const u8 *)RXF_RAM, len, st);
+          // Only the one frame delivered to the MCU goes through its normal RX accounting.
+          if (mailed == b->count.mailed) account(b, len, &b->air.rx);
         }
       }
     }
@@ -350,11 +400,12 @@ u32 mt_state(u32 ev) {
   return ev;
 }
 
-// Entry 1, MTS2 only. All words are little endian.
+// Entry 1, MTS3 only. All words are little endian. The staged mailbox contains three ignores
+// and five timing words: base, step, bias | (slice << 8), divisor, phase in 32.768 kHz ticks.
 //   [1,1, me:u32, preamble:u8, role|(ignore_mqtt<<7):u8, slot_ticks:u32, channel_hash:u8, AES_rounds:u8]
 //   [1,2] status. [1,0] stop, retry if state=TX. Host resets radio after reading mail.
 // Return the 12 words in struct counters. Stop blocks queue service, restores ROM
-// state and wipes key material. Read the single pending frame from MAIL before reset.
+// state and wipes key material. Read usage at RS + 48 and any mailed frame before reset.
 int mt_cmd(u32 len, const u8 *p, struct resp *r) {
   struct rs *b = RS;
   if (!len) return 1;
@@ -366,6 +417,10 @@ int mt_cmd(u32 len, const u8 *p, struct resp *r) {
     if (b->running == RUNNING && STATE_SLOT == (u32)mt_state) return 1;
     for (u32 i = 0; i < sizeof(*b); i++) ((u8 *)b)[i] = 0;
     for (u32 i = 0; i < NSEEN; i++) SEEN[i] = 0;
+    b->base = IGNORE[3]; b->step = IGNORE[4]; b->bias = (u8)IGNORE[5];
+    b->slice = IGNORE[5] >> 8;
+    b->divisor = IGNORE[6]; b->phase = IGNORE[7];
+    if (!b->divisor || b->phase >= 327680u || b->slice >= 30) return 1;
     b->gate = IRQ_GATE;
     pads_idle(b->pads);
     IRQ = IRQ_MAIL;
@@ -393,6 +448,7 @@ int mt_cmd(u32 len, const u8 *p, struct resp *r) {
     b->used = 0;
     if (b->count.state != S_TX) {
       if (STATE_SLOT == (u32)mt_state) STATE_SLOT = b->orig;
+      advance(b);
       IRQ_GATE = b->gate;
       pads_restore(b->pads);
       for (u32 i = 0; i < 240; i++) KEYS[i] = 0;

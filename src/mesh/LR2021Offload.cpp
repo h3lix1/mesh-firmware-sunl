@@ -11,12 +11,13 @@
 #include "Router.h"
 #include "Throttle.h"
 #include "UptimeClock.h"
+#include "airtime.h"
 #include "concurrency/OSThread.h"
 #include "power/LR2021Wake.h"
 #include <SPI.h>
 
 #ifdef MESHTASTIC_RX_READOUT_TASK
-#error "MTS2 needs exclusive access to the radio bus"
+#error "MTS3 needs exclusive access to the radio bus"
 #endif
 
 using namespace lr2021offload;
@@ -79,7 +80,7 @@ bool reclaimBus()
     if (!SPI.begin(LORA_SCK, LORA_MISO, LORA_MOSI, LORA_CS)) {
         // A detached ESP32 SPI bus cannot safely be probed by RadioLib.
         digitalWrite(LR2021_NRESET_PIN, LOW);
-        LOG_ERROR("MTS2 lost SPI bus, restarting");
+        LOG_ERROR("MTS3 lost SPI bus, restarting");
         ESP.restart();
         return false;
     }
@@ -154,7 +155,7 @@ class LR2021Sleep
             return false;
         uint8_t major = 0, minor = 0;
         if (chip.getVersion(&major, &minor) || major != 1 || minor != 24) {
-            LOG_WARN("MTS2 needs LR2021 ROM 1.24, found %u.%u", major, minor);
+            LOG_WARN("MTS3 needs LR2021 ROM 1.24, found %u.%u", major, minor);
             return false;
         }
         if (chip.clearIrqFlags(0xffffffff) || chip.setIrqFlags(wakeMask) ||
@@ -163,7 +164,7 @@ class LR2021Sleep
 
         uint8_t activate = 0, hello = 2, id[4] = {};
         if (chip.SPIcommand(pram, true, &activate, 1) || chip.SPIcommand(pram, false, id, sizeof(id), &hello, 1) ||
-            memcmp(id, "MTS2", 4))
+            memcmp(id, "MTS3", 4))
             return false;
         for (size_t off = 0; off < sizeof(mtSleepImage) / 4;) {
             uint32_t check[16];
@@ -181,13 +182,16 @@ class LR2021Sleep
         Start op;
         const auto mode = relayRole();
         const auto idx = channels.getPrimaryIndex();
-        uint32_t ignores[3] = {};
+        uint32_t setup[8] = {};
         for (unsigned i = 0; i < 3 && i < config.lora.ignore_incoming_count; i++)
-            ignores[i] = config.lora.ignore_incoming[i];
+            setup[i] = config.lora.ignore_incoming[i];
         armedNode = nodeDB->getNodeNum();
         armedRole = config.device.role;
         configDirty = false;
-        if (!stage(mailbox, ignores, 3))
+        const auto dr = radio->getDataRate().lora;
+        if (!encodeTiming(setup, dr.spreadingFactor, dr.bandwidth, dr.codingRate, radio->preambleLength,
+                          radio->getPacketConfig().lora.ldrOptimize, Time::getMillisMonotonic()) ||
+            !stage(mailbox, setup, 8))
             return false;
         // Only the primary channel's symmetric key is needed. Never copy a node identity key over SPI.
         CryptoKey key = {};
@@ -257,7 +261,7 @@ class LR2021Sleep
         if (!radio->fullBegin(radio->getFreq())) {
             unavailable = true;
             radio->rxOffline = true;
-            LOG_ERROR("MTS2 restore failed, handing recovery to radio maintenance");
+            LOG_ERROR("MTS3 restore failed, handing recovery to radio maintenance");
             return;
         }
         if (keyStaged) {
@@ -265,7 +269,7 @@ class LR2021Sleep
             uint32_t zero[8] = {};
             for (unsigned off = 0; off < 240; off += 32) {
                 if (!stage(keyAddr + off, zero, off == 224 ? 4 : 8)) {
-                    LOG_ERROR("MTS2 key cleanup failed");
+                    LOG_ERROR("MTS3 key cleanup failed");
                     unavailable = true;
                     break;
                 }
@@ -280,7 +284,43 @@ class LR2021Sleep
         unavailable = true;
         regulatorFailure();
         lr2021wake::history.errors++;
-        LOG_WARN("MTS2 %s failed, using ordinary Meshtastic for this boot", what);
+        LOG_WARN("MTS3 %s failed, using ordinary Meshtastic for this boot", what);
+    }
+
+    static bool importAirtime(const Status &s, uint32_t endSecs)
+    {
+        if (!airTime || (!s.rx && !s.crc && !s.tx))
+            return true;
+        AirTime::OffloadAirtime report = {};
+        static_assert(sizeof(report.busyMs) == 24 && sizeof(report.relayMs) == 52);
+        uint32_t words[22];
+        if (radio->lora.readRegMem32(usageAddr, words, 9) || radio->lora.readRegMem32(usageAddr + 36, words + 9, 13))
+            return false;
+        report.endSecs = endSecs;
+        memcpy(report.busyMs, words, sizeof(report.busyMs));
+        report.rxMs = words[6];
+        report.badMs = words[7];
+        report.txMs = words[8];
+        memcpy(report.relayMs, words + 9, sizeof(report.relayMs));
+
+        // Ignore a damaged snapshot instead of blocking local transmissions or counting a partial read twice.
+        uint64_t recent = 0, relayed = 0;
+        for (auto ms : report.busyMs) {
+            if (ms > 30000) // One bucket plus a full frame crossing its boundary and clock tolerance.
+                return false;
+            recent += ms;
+        }
+        for (auto ms : report.relayMs) {
+            if (ms > 320000)
+                return false;
+            relayed += ms;
+        }
+        if (report.rxMs > uint64_t(s.rx) * 9000 || report.badMs > uint64_t(s.crc) * 9000 || report.txMs > uint64_t(s.tx) * 9000 ||
+            recent > uint64_t(report.rxMs) + report.badMs + report.txMs || relayed > report.txMs)
+            return false;
+        airTime->mergeOffload(report);
+        lr2021wake::history.offloadMs += uint64_t(report.rxMs) + report.badMs + report.txMs;
+        return true;
     }
 
     static void leave()
@@ -291,7 +331,12 @@ class LR2021Sleep
         offloaded = false;
         if (stopped)
             keyStaged = false; // stop wiped all round keys before sending the reply
+        const uint32_t endSecs = Time::getUptimeSecs();
         const bool mail = stopped && readMail(s);
+        if (stopped && !importAirtime(s, endSecs)) {
+            ++lr2021wake::history.airErrors;
+            LOG_WARN("Skipped invalid LR2021 airtime snapshot");
+        }
         lr2021wake::history.radioResult(mail, !stopped || (s.irq & faultMask) || s.fail);
         if (!stopped)
             fail("handoff");
@@ -299,13 +344,13 @@ class LR2021Sleep
             if ((s.irq & faultMask) || s.fail)
                 noteFault(s.irq);
             if (s.len && !mail)
-                LOG_WARN("MTS2 invalid mailbox len=%u", unsigned(s.len));
+                LOG_WARN("MTS3 invalid mailbox len=%u", unsigned(s.len));
             lr2021wake::history.relays += s.tx;
             radio->txGood += s.tx;
             radio->txRelay += s.tx;
             radio->rxGood += s.rx - (mail && s.rx ? 1 : 0);
             radio->rxBad += s.crc;
-            LOG_INFO("MTS2 rx=%u relay=%u cancel=%u mail=%u missed=%u fail=%u irq=0x%x", unsigned(s.rx), unsigned(s.tx),
+            LOG_INFO("MTS3 rx=%u relay=%u cancel=%u mail=%u missed=%u fail=%u irq=0x%x", unsigned(s.rx), unsigned(s.tx),
                      unsigned(s.cancelled), unsigned(s.mailed), unsigned(s.missed), unsigned(s.fail), unsigned(s.irq));
         }
         restore();
@@ -323,7 +368,7 @@ class LR2021Sleep
     static void noteFault(uint32_t irq)
     {
         lr2021wake::history.errors++;
-        LOG_WARN("MTS2 radio protection irq=0x%x, recovering", unsigned(irq));
+        LOG_WARN("MTS3 radio protection irq=0x%x, recovering", unsigned(irq));
         if (!useDcdc())
             txFault = true;
         regulatorFailure();
@@ -369,7 +414,7 @@ class LR2021Sleep
         detachBus();
         if (digitalRead(LR2021_IRQ_PIN))
             concurrency::mainDelay.interrupt();
-        LOG_DEBUG_RADIO("MTS2 armed id=0x%08x role=%u drive=%d SIMO=%d", unsigned(armedNode), armedRole, radio->power, useDcdc());
+        LOG_DEBUG_RADIO("MTS3 armed id=0x%08x role=%u drive=%d SIMO=%d", unsigned(armedNode), armedRole, radio->power, useDcdc());
     }
 
     static bool eligible()

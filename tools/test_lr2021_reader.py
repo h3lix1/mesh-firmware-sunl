@@ -84,6 +84,13 @@ class WakeReaderTests(unittest.TestCase):
         self.assertIn("Relays: 45", text)
         self.assertIn("Errors: 1", text)
         self.assertIn("0.500", text)
+        self.assertNotIn("Channel since boot", text)
+        stats["summary"].update(ch_ppm=105700, mean_ppm=42005, tx_ppm=10, air_errors=1)
+        text = reader.format_report(stats)
+        self.assertIn("Channel 60 s 10.5700%", text)
+        self.assertIn("Channel since boot 4.2005%", text)
+        self.assertIn("TX last hour 0.0010%", text)
+        self.assertIn("Skipped airtime reports: 1", text)
         self.assertEqual(reader.frame_request(0).hex(), "94c300083a060880a6d1ea04")
         self.assertRaises(ValueError, reader.frame_request, 64)
 

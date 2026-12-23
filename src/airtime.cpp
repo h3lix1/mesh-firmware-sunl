@@ -50,7 +50,50 @@ void AirTime::Windows::logAirtime(reportTypes reportType, uint32_t airtime_ms, c
 
     // Log all airtime type for channel utilization
     this->channelUtilization[this->getPeriodUtilMinute(held)] += airtime_ms;
+#ifdef LR2021_SLEEP_OFFLOAD
+    totalBusyMs += airtime_ms;
+#endif
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+void AirTime::Windows::mergeOffload(const OffloadAirtime &report, const Held &held)
+{
+    syncNow(held);
+    if (report.endSecs > secSinceBoot)
+        return;
+
+    // Restore each contribution to its original bucket. A delayed handoff may cross another boundary.
+    const uint32_t newest = report.endSecs / 10;
+    const uint32_t elapsed = secSinceBoot / 10 - newest;
+    for (uint32_t i = 0; i <= newest && elapsed + i < CHANNEL_UTILIZATION_PERIODS; ++i)
+        channelUtilization[(newest - i) % CHANNEL_UTILIZATION_PERIODS] += report.busyMs[i];
+
+    // Charge each five-minute bin to its last observed minute. TX can expire up to four minutes late, never early.
+    uint32_t minute = report.endSecs / SECONDS_IN_MINUTE;
+    for (const auto tx : report.relayMs) {
+        if (secSinceBoot / SECONDS_IN_MINUTE - minute >= MINUTES_IN_HOUR)
+            break;
+        utilizationTX[minute % MINUTES_IN_HOUR] += tx;
+        if (minute < 5)
+            break;
+        minute -= minute % 5 + 1;
+    }
+
+    const uint32_t hourAge = secSinceBoot / SECONDS_PER_PERIOD - report.endSecs / SECONDS_PER_PERIOD;
+    if (hourAge < PERIODS_TO_LOG) {
+        airtimes.periodTX[hourAge] += report.txMs;
+        airtimes.periodRX[hourAge] += report.rxMs;
+        airtimes.periodRX_ALL[hourAge] += report.badMs;
+    }
+    totalBusyMs += uint64_t(report.rxMs) + report.badMs + report.txMs;
+}
+
+float AirTime::Windows::meanChannelUtilizationPercent(const Held &held)
+{
+    syncNow(held);
+    return secSinceBoot ? float(totalBusyMs) / (10.0f * secSinceBoot) : 0.0f;
+}
+#endif
 
 uint8_t AirTime::Windows::getPeriodUtilMinute(const Held &)
 {
@@ -289,6 +332,20 @@ void AirTime::logAirtime(reportTypes reportType, uint32_t airtime_ms)
         LOG_DEBUG("Packet RX (noise?) : %ums", airtime_ms);
     }
 }
+
+#ifdef LR2021_SLEEP_OFFLOAD
+void AirTime::mergeOffload(const OffloadAirtime &report)
+{
+    Held held(this);
+    w.mergeOffload(report, held);
+}
+
+float AirTime::meanChannelUtilizationPercent()
+{
+    Held held(this);
+    return w.meanChannelUtilizationPercent(held);
+}
+#endif
 
 void AirTime::airtimeRotatePeriod()
 {

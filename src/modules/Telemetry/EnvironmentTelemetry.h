@@ -60,6 +60,9 @@ class EnvironmentTelemetryModule : private concurrency::OSThread,
      * report sooner than the next scheduled send (airtime limits still apply). */
     void requestImmediateSend()
     {
+#ifdef LR2021_SLEEP_OFFLOAD
+        deferBusyRetry = false;
+#endif
         immediateSendRequested = true;
         immediateSendRequestedAtMs = millis();
     }
@@ -71,6 +74,7 @@ class EnvironmentTelemetryModule : private concurrency::OSThread,
     virtual bool handleReceivedProtobuf(const meshtastic_MeshPacket &mp, meshtastic_Telemetry *p) override;
     virtual int32_t runOnce() override;
 #ifdef LR2021_SLEEP_OFFLOAD
+    bool deferBusyRetry = false;
     long tillRun(unsigned long time) override;
 #endif
     uint32_t msUntilNextSend() override;

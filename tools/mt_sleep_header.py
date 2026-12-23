@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Generate the GPL Meshtastic MTS2 image header from the checked-in ARC program."""
+"""Generate the GPL Meshtastic MTS3 image header from the checked-in ARC program."""
 
 import argparse
 import struct
@@ -12,7 +12,7 @@ blob = root / "firmware/pram/meshtastic/mt_sleep.bin"
 
 def header(data):
     if not 0 < len(data) <= 4096 or data[:8] != struct.pack("<II", 0x600DB002, 3):
-        raise ValueError("expected a 1..4096 byte MTS2 image")
+        raise ValueError("expected a 1..4096 byte MTS3 image")
     words = [
         f"0x{x:08x}" for x, in struct.iter_unpack("<I", data + bytes(-len(data) % 4))
     ]
@@ -30,7 +30,7 @@ static constexpr uint32_t mtSleepImage[] = {
         + """
 };
 // clang-format on
-static_assert(sizeof(mtSleepImage) <= 4096, "MTS2 exceeds PRAM");
+static_assert(sizeof(mtSleepImage) <= 4096, "MTS3 exceeds PRAM");
 """
     )
 

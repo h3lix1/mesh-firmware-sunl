@@ -31,6 +31,8 @@ MESH = TREE / "src/mesh"
 BRIDGE = r"""
 u8 *sim_memory(u32 address) {
   assert(address >= 0x807800 && address < 0x808000);
+  if (address >= 0x807e00 && address < 0x807f00)
+    return (u8 *)&radio + (address - 0x807e00);
   return (u8 *)ram + address - 0x807800;
 }
 u32 sim_irq(void) { return irq; }
@@ -122,7 +124,16 @@ using BaseType_t = int;
 constexpr BaseType_t pdFALSE=0;
 namespace Time {
 uint32_t getMillis() { return elapsed; }
+uint64_t getMillisMonotonic() { return elapsed; }
+uint32_t getUptimeSecs() { return elapsed/1000; }
 }
+struct AirTime {
+    struct OffloadAirtime {
+      uint32_t endSecs, busyMs[6], rxMs, badMs, txMs, relayMs[13];
+    } last={};
+    unsigned imports=0;
+    void mergeOffload(const OffloadAirtime &s){last=s; imports++;}
+} air, *airTime=&air;
 namespace Throttle {
 bool hasElapsed(uint32_t since, uint32_t timeout) { return uint32_t(elapsed-since) >= timeout; }
 }
@@ -202,7 +213,7 @@ public:
 class LR2021 {
 public:
   uint32_t image[1024]={};
-  bool activated=false, badImage=false, badMail=false, badVersion=false;
+  bool activated=false, badImage=false, badMail=false, badVersion=false, badUsage=false;
   unsigned stops=0, waits=0, reads=0;
   uint32_t corruptReadAt=0;
   uint8_t op[14]={};
@@ -229,9 +240,15 @@ public:
       memcpy(p,image+(a-0x101000)/4,n*4);
       if (badImage) p[0]^=1;
     } else {
-      assert(a>=0x807c00 && a+n*4<=0x807e00);
-      if (badMail && a>=0x807d00) return -1;
-      if (a>=0x807d00) reads++;
+      if (a>=0x807e00) {
+        assert(!sim_memory(0x807e00)[0]); // no polling SPI while offloaded
+        assert((a==0x807e30 && n==9) || (a==0x807e54 && n==13));
+        if (badUsage && n==13) return -1;
+      } else {
+        assert(a>=0x807c00 && a+n*4<=0x807e00);
+        if (badMail && a>=0x807d00) return -1;
+        if (a>=0x807d00) reads++;
+      }
       memcpy(p,sim_memory(a),n*4);
       if (a == corruptReadAt) {
         p[0] ^= 1;
@@ -250,7 +267,7 @@ public:
       return 0;
     }
     assert(activated);
-    if (alen==1 && args[0]==2) { assert(n==4); memcpy(data,"MTS2",4); return 0; }
+    if (alen==1 && args[0]==2) { assert(n==4); memcpy(data,"MTS3",4); return 0; }
     if (alen==14) {
       assert(args[0]==1 && args[1]==1);
       memcpy(op,args,alen);
@@ -270,6 +287,10 @@ public:
   uint16_t preambleLength=16;
   int power=16;
   unsigned slotTimeMsec=44, airtime=3500, resets=0, receives=0;
+  struct Rate {struct {uint8_t spreadingFactor=9; float bandwidth=250; uint8_t codingRate=5;} lora;} rate;
+  struct Packet {struct {bool ldrOptimize=false;} lora;} packet;
+  Rate getDataRate() {return rate;}
+  Packet getPacketConfig() {return packet;}
   float freq=906.875f;
   RadioBuffer radioBuffer={};
   CapturedRxInfo last={};
@@ -371,6 +392,7 @@ static void lifecycle() {
     assert(isrSignals==1);
     leave(true);
     assert(dev.receives==1 && dev.rxGood==3 && dev.last.len==255);
+    assert(air.imports==1 && air.last.rxMs==2*641 && air.last.busyMs[0]==2*641 && !air.last.txMs);
     assert(dev.last.snr==-9.25f && dev.last.rssi==-96);
     assert(!memcmp(&packet,&dev.radioBuffer,255));
     assert(dev.lora.reads>=4 && dev.resets==1);
@@ -382,6 +404,7 @@ static void lifecycle() {
     leave(true);
     setRequested(true);
     assert(!active() && dev.receives==1);
+    assert(air.imports==1); // empty session does not replay previously imported time
     dev.queued=false;
     arm(lr2021offload::Client);
     rx(packet);
@@ -435,6 +458,7 @@ static void profiles() {
         cleanKey();
     }
     assert(channels.reads==3 && dev.txRelay==3 && dev.txGood==3 && !dev.receives);
+    assert(air.last.rxMs==2*119 && air.last.txMs==119 && air.last.relayMs[0]==119 && air.last.busyMs[0]==3*119);
     assert(lr2021wake::history.relays==3);
     channels.aead=true;
     arm(Mute); leave();
@@ -501,10 +525,39 @@ static void backpressure() {
     router=nullptr;
 }
 
+static void accounting() {
+    config.device.role=meshtastic_Config_DeviceConfig_Role_CLIENT_MUTE;
+    elapsed=25000;
+    arm(Mute);
+    rx(frame(UINT32_MAX),23);
+    asleep();
+    assert(air.imports==0 && !isrSignals);
+    leave();
+    assert(air.imports==1 && air.last.rxMs==119 && air.last.endSecs==25 && !lr2021wake::history.airErrors);
+    dev.rate.lora.bandwidth=125;
+    arm(Mute);
+    rx(frame(UINT32_MAX),23);
+    leave();
+    assert(air.imports==2 && air.last.rxMs==238);
+    assert(lr2021wake::history.offloadMs==357);
+    for (bool broken : {false,true}) {
+        dev.lora.badUsage=broken;
+        arm(Mute);
+        rx(frame(UINT32_MAX),23);
+        if (!broken) memset(sim_memory(usageAddr),0xff,4);
+        rx(frame(db.me),64);
+        leave(true);
+        assert(air.imports==2 && dev.receives==unsigned(1+broken));
+        assert(lr2021wake::history.offloadMs==357);
+        assert(lr2021wake::history.airErrors==unsigned(1+broken) && !lr2021wake::history.errors && useDcdc());
+    }
+}
+
 int main(int argc, char **argv) {
     assert(argc==2);
     boot();
     if (!strcmp(argv[1],"lifecycle")) lifecycle();
+    else if (!strcmp(argv[1],"accounting")) accounting();
     else if (!strcmp(argv[1],"profiles")) profiles();
     else if (!strcmp(argv[1],"fault")) faultAndMail();
     else if (!strcmp(argv[1],"backpressure")) backpressure();
@@ -557,6 +610,7 @@ class OffloadIntegration(unittest.TestCase):
             (tmp / image.name).write_text(code)
             (tmp / "configuration.h").write_text(CONFIG)
             for hdr in (
+                "airtime",
                 "Channels",
                 "LR20x0Interface",
                 "MeshRadio",
@@ -613,6 +667,7 @@ class OffloadIntegration(unittest.TestCase):
                     check=True,
                 )
                 for case in (
+                    "accounting",
                     "lifecycle",
                     "profiles",
                     "fault",

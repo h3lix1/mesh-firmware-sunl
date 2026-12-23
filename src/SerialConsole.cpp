@@ -7,6 +7,7 @@
 #include "PowerFSM.h"
 #ifdef LR2021_SLEEP_OFFLOAD
 #include "UptimeClock.h"
+#include "airtime.h"
 #include "mesh/mesh-pb-constants.h"
 #include "power/LR2021Power.h"
 #include "power/LR2021Wake.h"
@@ -368,6 +369,13 @@ bool SerialConsole::handleToRadio(const uint8_t *buf, size_t len)
                 log.level = meshtastic_LogRecord_Level_INFO;
                 strcpy(log.source, "MTS2");
                 if (lr2021wake::history.page(beat.nonce & 63, now, log.message, sizeof(log.message))) {
+                    if (beat.nonce == lr2021wake::nonce && airTime) {
+                        const size_t used = strlen(log.message);
+                        snprintf(log.message + used, sizeof(log.message) - used, " ch_ppm=%u mean_ppm=%u tx_ppm=%u",
+                                 unsigned(airTime->channelUtilizationPercent() * 10000 + 0.5f),
+                                 unsigned(airTime->meanChannelUtilizationPercent() * 10000 + 0.5f),
+                                 unsigned(airTime->utilizationTXPercent() * 10000 + 0.5f));
+                    }
 #ifdef MESH_TRACKER_X1
                     if (beat.nonce == lr2021wake::nonce)
                         x1power::appendStatus(log.message, sizeof(log.message));

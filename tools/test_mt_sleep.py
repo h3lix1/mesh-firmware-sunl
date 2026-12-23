@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compile the radio code on the host with RAM, ROM handlers and IRQ registers simulated."""
+"""Compile the radio code on the host with RAM, ROM handlers and IRQ registers simulated.
+
+Exercise the real packet and timeout events. The six utilization buckets must
+age independently of the MCU, keep totals across long sleeps and never turn an
+ordinary observation into a wake. Only the delivered frame is counted by the host.
+"""
 
 import os
 import struct
@@ -13,10 +18,13 @@ MARK = "u32 mt_state(u32 ev);"
 
 MOCK = r"""
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
 static struct rs radio;
+_Static_assert(offsetof(struct rs, air) == 48, "host reads usage from 0x807e30");
+_Static_assert(sizeof radio.air == 88, "host reads 22 words");
 static u32 ram[512], irq, gate, rx_base, rx_size, ticks, fake_slot;
 static u32 last_wait, sends, raises, pads, current_length, fail;
 static u8 sent[255], raw[256];
@@ -131,11 +139,15 @@ static void host(u8 op, u32 state) {
   assert(words[8] == irq);
 }
 
-static void start(u32 me, u8 role, u8 rounds) {
+static void start_at(u32 me, u8 role, u8 rounds, u32 phase) {
   memset(&radio, 0, sizeof radio);
   memset(ram, 0, sizeof ram);
   for (u32 i = 0; i < 32; i++) KEYS[i] = i;
   IGNORE[0] = 78; IGNORE[1] = 77; IGNORE[2] = 76;
+  // Medium Fast, SF9, 250 kHz, CR 4/5 and a 16-symbol preamble.
+  IGNORE[3] = 113*2048; IGNORE[4] = 20*2048;
+  const u32 bin = 10*32768;
+  IGNORE[5] = 10 | ((phase/bin) << 8); IGNORE[6] = 9; IGNORE[7] = phase % bin;
   ticks = 0xffff00; // the next normal relay crosses the 24-bit timer wrap
   gate = 0xffff0880;
   fake_slot = irq = raises = sends = fail = pads = 0;
@@ -143,11 +155,20 @@ static void start(u32 me, u8 role, u8 rounds) {
   put(args + 1, me);
   struct resp r = {0, (u8*)words};
   assert(mt_cmd(sizeof(args) - 1, args, &r) == 1 && !pads);
+  IGNORE[6] = 0; // Invalid divisor or bucket phase must leave the SPI pins and IRQ gate untouched.
+  assert(mt_cmd(sizeof(args), args, &r) == 1 && !pads && !fake_slot && gate == 0xffff0880);
+  IGNORE[6] = 9; IGNORE[7] = bin;
+  assert(mt_cmd(sizeof(args), args, &r) == 1 && !pads && !fake_slot && gate == 0xffff0880);
+  IGNORE[7] = phase % bin;
+  IGNORE[5] = 10 | (30 << 8);
+  assert(mt_cmd(sizeof(args), args, &r) == 1 && !pads && !fake_slot && gate == 0xffff0880);
+  IGNORE[5] = 10 | ((phase/bin) << 8);
   assert(mt_cmd(sizeof(args), args, &r) == 3 && r.len == 48);
   assert(words[0] == 1 && last_wait == RX_IDLE && pads);
   assert(fake_slot == (u32)(uintptr_t)mt_state);
   assert(mt_cmd(sizeof(args), args, &r) == 1);
 }
+static void start(u32 me, u8 role, u8 rounds) { start_at(me, role, rounds, 0); }
 static void stop(void) {
   host(0, 0);
   assert(!radio.used && !pads && fake_slot == 0 && gate == 0xffff0880);
@@ -166,6 +187,137 @@ static void pkt(u32 dest, u32 id, u8 hops, u8 next) {
 }
 static void got(u32 len) { current_length = len; event(IRQ_RX_DONE | IRQ_HDR, 11); }
 static void due(void) { event(IRQ_TIMEOUT, last_wait); }
+
+static void busy(u32 a, u32 b, u32 c, u32 d, u32 e, u32 f) {
+  const u32 expected[] = {a,b,c,d,e,f};
+  assert(!memcmp(radio.air.busy, expected, sizeof expected));
+}
+
+static void relay_bins(u32 age, u32 recent, u32 older) {
+  for (u32 i = 0; i < 13; ++i)
+    assert(radio.air.relay[i] == (i == age ? recent : i == age+1 ? older : 0));
+}
+
+static void relay_windows(void) {
+  // The second relay completes on a five-minute boundary, so it belongs to the newer TX bucket.
+  const u32 remaining = 3*32768;
+  start_at(OUR, CLIENT, 0, 300*32768-remaining);
+  pkt(BCAST, MSGID, 0x63, 0); got(23); due();
+  event(IRQ_TX_DONE, 3900);
+  relay_bins(0,119,0);
+  pkt(BCAST, MSGID+1, 0x63, 0); got(255); due();
+  assert(sends == 2 && radio.now < remaining);
+  relay_bins(0,119,0);
+  event(IRQ_TX_DONE, remaining-radio.now);
+  busy(641,119+119+641,0,0,0,0);
+  relay_bins(0,641,119);
+  for (u32 age = 1; age <= 13; ++age) {
+    for (u32 minute = 0; minute < 5; ++minute) {
+      assert(last_wait == RX_IDLE);
+      due();
+      relay_bins(minute == 4 ? age : age-1,641,119);
+    }
+  }
+  stop();
+  busy(0,0,0,0,0,0);
+  assert(radio.air.rx == 760 && radio.air.tx == 760 && !raises && sends == 2);
+
+  // Ending offload also ages the relay history in the absence of a radio event.
+  start_at(OUR, CLIENT, 0, 300*32768-remaining);
+  pkt(BCAST, MSGID, 0x63, 0); got(23); due();
+  event(IRQ_TX_DONE, 3900);
+  ticks = (ticks + remaining-radio.now) & 0xffffffu;
+  stop();
+  relay_bins(1,119,0);
+}
+
+static void airtime_windows(void) {
+  const u32 bin = 10*32768;
+  start_at(OUR, MUTE, 0, bin-257);
+  pkt(BCAST, MSGID, 0x63, 0);
+  current_length = 23;
+  event(IRQ_HDR | IRQ_RX_DONE, 256); // Hardware timer wraps one tick before the host bucket.
+  busy(119,0,0,0,0,0);
+  current_length = 64;
+  event(IRQ_HDR | IRQ_RX_DONE, 1);
+  busy(211,119,0,0,0,0);
+  current_length = 255;
+  event(IRQ_HDR | IRQ_RX_DONE, 4*bin);
+  busy(641,0,0,0,211,119);
+  current_length = 31;
+  event(IRQ_HDR | IRQ_RX_DONE, bin);
+  busy(139,641,0,0,0,211);
+  assert(!raises && !sends && last_wait == RX_IDLE);
+  due();
+  busy(0,0,0,0,0,0);
+  assert(radio.air.rx == 1110 && !radio.air.bad && !radio.air.tx);
+  // Repeat a one-minute observation for more than an hour across many counter wraps.
+  for (u32 i = 1; i <= 65; i++) {
+    current_length = 100;
+    event(IRQ_HDR | IRQ_RX_DONE, RX_IDLE);
+    busy(293,0,0,0,0,0);
+    assert(radio.air.rx == 1110 + i*293 && last_wait == RX_IDLE);
+  }
+  ticks = (ticks + 2*bin) & 0xffffffu; // Handoff during silence before the next RX timeout.
+  stop();
+  busy(0,0,293,0,0,0);
+  assert(!raises && !sends && radio.air.rx == 1110 + 65*293);
+
+  // A silent handoff can straddle a hardware wrap too. Advance exactly one bucket.
+  start(OUR, MUTE, 0);
+  pkt(BCAST, MSGID, 0x63, 0); got(23);
+  assert(ticks == 0xffff0b);
+  ticks = (ticks + bin) & 0xffffffu;
+  stop();
+  busy(0,119,0,0,0,0);
+  assert(radio.air.rx == 119 && !raises && !sends);
+}
+
+static void airtime_traffic(void) {
+  start(OUR, CLIENT | 128, 0);
+  pkt(BCAST, MSGID, 0x63, 0); got(23);
+  raw[12] = 0x62; got(23); // A duplicate cancels a pending relay but still occupied the channel.
+  pkt(OUR, 0, 16, 0); got(64); // Ignored MQTT packet.
+  pkt(OUR, 0, 0, 0); put(raw+4, 78); got(31); // Ignored sender.
+  assert(!raises && !sends && !radio.used && radio.count.cancelled == 1);
+  assert(radio.air.rx == 588);
+  busy(588,0,0,0,0,0);
+  pkt(OUR, MSGID, 0, 0); got(23);
+  assert(raises == 1 && radio.count.mailed == 1);
+  busy(588,0,0,0,0,0); // Host receives and accounts for the first direct packet.
+  got(64); // A second direct packet misses the full mailbox and belongs to the radio.
+  stop();
+  assert(radio.count.missed == 1 && raises == 1 && radio.air.rx == 799);
+  busy(799,0,0,0,0,0);
+
+  start(OUR, MUTE, 0);
+  current_length = 64;
+  event(IRQ_RX_DONE | IRQ_HDR | IRQ_CRC, 11);
+  assert(radio.air.bad == 211 && !radio.air.rx);
+  event(IRQ_RX_DONE | IRQ_CRC, 11);
+  event(IRQ_RX_DONE | IRQ_HDR | IRQ_LENGTH, 11);
+  event(IRQ_RX_DONE | IRQ_HDR | IRQ_HDR_ERR, 11);
+  event(IRQ_HDR_ERR, 11);
+  fail = 4; // An optional length read must not wake the MCU when a corrupt frame has no usable length.
+  u32 errors = radio.count.crc;
+  event(IRQ_RX_DONE | IRQ_HDR | IRQ_CRC, 11);
+  assert(radio.count.crc == errors+1 && !radio.count.fail && !raises && last_wait == RX_IDLE);
+  fail = 7; got(23); // Conflicting lengths cannot be timed.
+  assert(radio.air.bad == 211);
+  fail = 6; got(23); // Missing payload CRC with a consistent length.
+  stop();
+  busy(330,0,0,0,0,0);
+  assert(radio.air.bad == 330 && !radio.air.rx && !raises && !sends);
+
+  start(OUR, CLIENT, 0);
+  pkt(BCAST, MSGID, 0x63, 0); got(100);
+  due();
+  assert(sends == 1 && !radio.air.tx);
+  event(IRQ_TX_DONE, 293*33);
+  assert(radio.air.rx == 293 && radio.air.tx == 293 && !raises);
+  busy(586,0,0,0,0,0);
+  stop();
+}
 
 static void direct(void) {
   for (u32 mode = 0; mode <= 2; mode++) {
@@ -300,7 +452,8 @@ static void handoff(void) {
   event(IRQ_TX_DONE, 32000);
   assert(sends == 1 && !radio.used);
   stop();
-  assert(words[5] == 1);
+  assert(words[5] == 1 && radio.air.tx == 641);
+  relay_bins(0,641,0);
   for (u32 mask = 1u << 11; mask <= (1u << 16); mask <<= 5) {
     start(OUR, CLIENT, 0);
     pkt(BCAST, MSGID, 0x63, 0); got(23);
@@ -309,6 +462,7 @@ static void handoff(void) {
     assert(radio.stop && !sends);
     stop();
     assert((words[8] & mask) == mask);
+    relay_bins(0,0,0);
   }
   for (u32 error = 0; error <= 5; error++) {
     start(OUR, CLIENT, 0);
@@ -318,11 +472,15 @@ static void handoff(void) {
     if (!error) event(IRQ_TIMEOUT, TX_LIMIT);
     assert(radio.stop && raises == 1 && radio.count.fail == 1);
     stop();
-    assert(!words[5]);
+    assert(!words[5] && !radio.air.tx);
+    relay_bins(0,0,0);
   }
 }
 
 int main(void) {
+  airtime_windows();
+  airtime_traffic();
+  relay_windows();
   direct();
   client();
   router();

@@ -1,6 +1,7 @@
 #include "UptimeClock.h"
 #include "configuration.h"
 #ifdef LR2021_SLEEP_OFFLOAD
+#include "modules/LR2021Broadcast.h"
 #include "power/LR2021Power.h"
 #endif
 
@@ -426,14 +427,21 @@ uint32_t EnvironmentTelemetryModule::msUntilNextSend()
 long EnvironmentTelemetryModule::tillRun(unsigned long time)
 {
     const long poll = OSThread::tillRun(time);
-    if (!enabled || !lr2021power::quiet() || !nextSensorDelay || sleepOnNextExecution || immediateSendRequested)
+    canSleep = false;
+    if (!enabled || !lr2021power::quiet() || !nextSensorDelay || sleepOnNextExecution) {
+        deferBusyRetry = false;
         return poll;
-    const uint32_t wait = msUntilNextSend();
-    if (!wait)
+    }
+    const uint32_t wait = immediateSendRequested ? 0 : msUntilNextSend();
+    if (!wait && (!deferBusyRetry || poll <= 0))
         return poll;
-    // Respect sensor conversion deadlines even with no phone listening.
+    // A retry alone does not set an alarm. A real sensor conversion still needs its deadline.
+    if (!wait && nextSensorDelay >= INT32_MAX) {
+        canSleep = true;
+        return poll;
+    }
     const uint32_t sensorWait = Throttle::remainingMs(last_run, nextSensorDelay);
-    const long deadline = min(wait, sensorWait);
+    const long deadline = wait ? min(wait, sensorWait) : sensorWait;
     return deadline > poll ? deadline : poll;
 }
 #endif
@@ -521,15 +529,17 @@ int32_t EnvironmentTelemetryModule::runOnce()
             immediateSendRequested = false;
         }
 
-        uint32_t lastTelemetry =
-            transmitHistory ? transmitHistory->getLastSentToMeshMillis(TX_HISTORY_KEY_ENVIRONMENT_TELEMETRY) : 0;
-        if (((lastTelemetry == 0) || immediateSendRequested ||
-             !Throttle::isWithinTimespanMs(
-                 lastTelemetry, Default::getConfiguredOrDefaultMsScaled(moduleConfig.telemetry.environment_update_interval,
-                                                                        default_telemetry_broadcast_interval_secs, numOnlineNodes,
-                                                                        TrafficType::TELEMETRY))) &&
-            airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_SENSOR) &&
-            airTime->isTxAllowedAirUtil()) {
+        const bool due = immediateSendRequested || msUntilNextSend() == 0;
+#ifdef LR2021_SLEEP_OFFLOAD
+        if (due)
+            lr2021offload::prepareBroadcast();
+#endif
+        const bool channelClear =
+            due && airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_SENSOR);
+#ifdef LR2021_SLEEP_OFFLOAD
+        deferBusyRetry = due && !channelClear && lr2021power::quiet();
+#endif
+        if (channelClear && airTime->isTxAllowedAirUtil()) {
             sendTelemetry();
             immediateSendRequested = false;
             if (transmitHistory)

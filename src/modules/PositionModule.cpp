@@ -13,6 +13,7 @@
 #include "airtime.h"
 #include "configuration.h"
 #ifdef LR2021_SLEEP_OFFLOAD
+#include "LR2021Broadcast.h"
 #include "power/LR2021Power.h"
 #endif
 #if !MESHTASTIC_EXCLUDE_INPUTBROKER
@@ -497,7 +498,7 @@ void PositionModule::announceSleep()
     LOG_DEBUG("Start next execution in 5s, then sleep");
 }
 
-#define RUNONCE_INTERVAL 5000;
+#define RUNONCE_INTERVAL 5000
 
 bool PositionModule::positionUnchangedSinceLastSend(const meshtastic_PositionLite &selfPos, bool useConfiguredPrecision)
 {
@@ -569,11 +570,16 @@ uint32_t PositionModule::groundSpeedKmhToCmPerSec(uint32_t kmh)
 long PositionModule::tillRun(unsigned long time)
 {
     const long poll = OSThread::tillRun(time);
-    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution)
+    canSleep = false;
+    if (!enabled || !lr2021power::quiet() || sleepOnNextExecution) {
+        deferBusyRetry = false;
         return poll;
+    }
     const auto *self = nodeDB->getMeshNode(nodeDB->getNodeNum());
     if (!nodeDB->hasValidPosition(self) || !positionSharingEnabled(false))
         return INT32_MAX; // a fix, channel change or phone connection will re-evaluate this
+    // Keep the normal retry cooldown, but let a different deadline or IRQ supply the wake.
+    canSleep = deferBusyRetry && poll > 0;
     if (!lastGpsSend)
         return poll; // retain initial NodeInfo staggering and congestion backoff
 
@@ -588,6 +594,8 @@ long PositionModule::tillRun(unsigned long time)
     if (config.position.position_broadcast_smart_enabled && getDistanceTraveledSinceLastSend(pos).hasTraveledOverThreshold)
         due = min(due, minimumTimeThreshold);
     const uint32_t wait = Throttle::remainingMs(lastGpsSend, due);
+    if (wait)
+        canSleep = false;
     return wait && static_cast<long>(wait) > poll ? static_cast<long>(wait) : poll;
 }
 #endif
@@ -634,9 +642,18 @@ int32_t PositionModule::runOnce()
         config.position.position_broadcast_secs, default_broadcast_interval_secs, numOnlineNodes, TrafficType::POSITION);
     uint32_t msSinceLastSend = now - lastGpsSend;
     positionSharingEnabled(false); // keeps the off-notice latch current on ticks the channel-util check below cuts short
+#ifdef LR2021_SLEEP_OFFLOAD
+    // A fresh position may have moved the smart or stationary deadline since the scheduler selected us.
+    if (lr2021offload::active() && (config.position.fixed_position || nodeDB->hasLocalPositionSinceBoot()) && tillRun(now) <= 0)
+        lr2021offload::prepareBroadcast();
+    deferBusyRetry = false;
+#endif
     // Only send packets if the channel util. is less than 25% utilized or we're a tracker with less than 40% utilized.
     if (!airTime->isTxAllowedChannelUtil(config.device.role != meshtastic_Config_DeviceConfig_Role_TRACKER &&
                                          config.device.role != meshtastic_Config_DeviceConfig_Role_TAK_TRACKER)) {
+#ifdef LR2021_SLEEP_OFFLOAD
+        deferBusyRetry = lr2021power::quiet();
+#endif
         return RUNONCE_INTERVAL;
     }
 
@@ -790,6 +807,19 @@ void PositionModule::trySmartBroadcast(const meshtastic_PositionLite &selfPos, u
         return;
     }
 
+#ifdef LR2021_SLEEP_OFFLOAD
+    // A GPS fix can trigger a smart broadcast directly, outside the normal runOnce gate.
+    if (deferBusyRetry && lr2021power::quiet() && OSThread::tillRun(nowMs) > 0)
+        return;
+    if ((config.position.fixed_position || nodeDB->hasLocalPositionSinceBoot()) &&
+        (lr2021offload::prepareBroadcast() || (deferBusyRetry && lr2021power::quiet()))) {
+        deferBusyRetry = !airTime->isTxAllowedChannelUtil(true);
+        if (deferBusyRetry) {
+            setIntervalFromNow(RUNONCE_INTERVAL);
+            return;
+        }
+    }
+#endif
     uint32_t msSinceLastSend = nowMs - lastGpsSend;
     if (!sendOurPosition())
         return;

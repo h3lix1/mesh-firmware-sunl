@@ -38,6 +38,7 @@ class DeviceTelemetryModule : private concurrency::OSThread,
     virtual meshtastic_MeshPacket *allocReply() override;
     virtual int32_t runOnce() override;
 #ifdef LR2021_SLEEP_OFFLOAD
+    bool deferBusyRetry = false;
     long tillRun(unsigned long time) override;
 #endif
     /**

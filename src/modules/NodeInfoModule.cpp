@@ -7,6 +7,9 @@
 #include "TransmitHistory.h"
 #include "UptimeClock.h"
 #include "configuration.h"
+#ifdef LR2021_SLEEP_OFFLOAD
+#include "LR2021Broadcast.h"
+#endif
 #include "gps/RTC.h"
 #include "main.h"
 #include <Throttle.h>
@@ -136,6 +139,22 @@ void NodeInfoModule::triggerImmediateNodeInfoCheck()
     setIntervalFromNow(0);
 }
 
+static uint32_t minimumNodeInfoIntervalMs()
+{
+    // Use graduated scaling based on active mesh size (30 minute base, scales with congestion coefficient)
+    uint32_t timeoutMs = Default::getConfiguredOrDefaultMsScaled(0, 30 * 60, nodeStatus->getNumOnline());
+    // A licensed station's call-sign announcement is a regulatory interval, not a preference: ham mode
+    // sets node_info_broadcast_secs to 600 s, which a set-config would otherwise clamp to an hour.
+    // Never hold such a station past its own interval, whatever the floor and the scaling say.
+    if (owner.is_licensed) {
+        const uint32_t hamMs =
+            Default::getConfiguredOrDefaultMs(config.device.node_info_broadcast_secs, default_node_info_broadcast_secs);
+        if (hamMs < timeoutMs)
+            timeoutMs = hamMs;
+    }
+    return timeoutMs;
+}
+
 meshtastic_MeshPacket *NodeInfoModule::allocReply()
 {
     // Only apply suppression when actually replying to someone else's request, not for periodic broadcasts.
@@ -157,17 +176,7 @@ meshtastic_MeshPacket *NodeInfoModule::allocReply()
         return NULL;
     }
 
-    // Use graduated scaling based on active mesh size (30 minute base, scales with congestion coefficient)
-    uint32_t timeoutMs = Default::getConfiguredOrDefaultMsScaled(0, 30 * 60, nodeStatus->getNumOnline());
-    // A licensed station's call-sign announcement is a regulatory interval, not a preference: ham mode
-    // sets node_info_broadcast_secs to 600 s, which a set-config would otherwise clamp to an hour.
-    // Never hold such a station past its own interval, whatever the floor and the scaling say.
-    if (owner.is_licensed) {
-        const uint32_t hamMs =
-            Default::getConfiguredOrDefaultMs(config.device.node_info_broadcast_secs, default_node_info_broadcast_secs);
-        if (hamMs < timeoutMs)
-            timeoutMs = hamMs;
-    }
+    const uint32_t timeoutMs = minimumNodeInfoIntervalMs();
     uint32_t lastNodeInfo = transmitHistory ? transmitHistory->getLastSentToMeshMillis(meshtastic_PortNum_NODEINFO_APP) : 0;
     if (!shorterTimeout && lastNodeInfo && Throttle::isWithinTimespanMs(lastNodeInfo, timeoutMs)) {
         LOG_DEBUG("Skip send NodeInfo since we sent it <%us ago", timeoutMs / 1000);
@@ -243,6 +252,14 @@ NodeInfoModule::NodeInfoModule()
 
 int32_t NodeInfoModule::runOnce()
 {
+#ifdef LR2021_SLEEP_OFFLOAD
+    // An RTC change can request an immediate check inside the NodeInfo suppression window.
+    if (lr2021offload::active()) {
+        const uint32_t last = transmitHistory ? transmitHistory->getLastSentToMeshMillis(meshtastic_PortNum_NODEINFO_APP) : 0;
+        if (!last || Throttle::hasElapsed(last, minimumNodeInfoIntervalMs()))
+            lr2021offload::prepareBroadcast();
+    }
+#endif
     if (airTime->isTxAllowedAirUtil() && config.device.role != meshtastic_Config_DeviceConfig_Role_CLIENT_HIDDEN) {
         // If we changed channels, ask everyone else for their latest info
         bool requestReplies = currentGeneration != radioGeneration;
