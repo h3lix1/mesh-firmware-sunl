@@ -17,6 +17,9 @@
 #include "mesh/LR2021Offload.h"
 #include "power/LR2021Power.h"
 #ifdef MESH_TRACKER_X1
+#ifdef X1_WAKE_TIMING
+#include "power/LR2021Wake.h"
+#endif
 #include "power/X1PeripheralPower.h"
 #endif
 #endif
@@ -1555,6 +1558,10 @@ void loop()
     }
 #endif
 
+#ifdef X1_WAKE_TIMING
+    auto *wakeTiming = lr2021wake::history.timing();
+    uint64_t phaseStart = wakeTiming ? Time::getMicrosMonotonic() : 0;
+#endif
 #ifdef ARCH_ESP32
     esp32Loop();
 #endif
@@ -1565,10 +1572,25 @@ void loop()
     rp2040Loop();
 #endif
     power->powerCommandsCheck();
+#ifdef X1_WAKE_TIMING
+    if (wakeTiming) {
+        ++wakeTiming->passes;
+        wakeTiming->boardUs += Time::getMicrosMonotonic() - phaseStart;
+    }
+#endif
     nodeDB->saveNodeDatabaseIfDirty();
 
 #ifdef LR2021_SLEEP_OFFLOAD
+#ifdef X1_WAKE_TIMING
+    if (wakeTiming)
+        phaseStart = Time::getMicrosMonotonic();
+#endif
     lr2021power::update();
+#ifdef X1_WAKE_TIMING
+    // VBUS detection in update() can close the window before the radio handoff.
+    if (wakeTiming && lr2021wake::history.timing())
+        wakeTiming->radioUs += Time::getMicrosMonotonic() - phaseStart;
+#endif
     if (RadioLibInterface::instance != nullptr && !lr2021offload::active()) {
 #else
     if (RadioLibInterface::instance != nullptr) {
@@ -1656,7 +1678,16 @@ void loop()
 #if !MESHTASTIC_EXCLUDE_WAYPOINT && ENABLE_WAYPOINT_PERSISTENCE
     waypointStoreAutosaveTick();
 #endif
+#ifdef X1_WAKE_TIMING
+    wakeTiming = lr2021wake::history.timing();
+    if (wakeTiming)
+        phaseStart = Time::getMicrosMonotonic();
+#endif
     long delayMsec = mainController.runOrDelay();
+#ifdef X1_WAKE_TIMING
+    if (wakeTiming && lr2021wake::history.timing())
+        wakeTiming->tasksUs += Time::getMicrosMonotonic() - phaseStart;
+#endif
 
     // We want to sleep as long as possible here - because it saves power
     if (!runASAP && loopCanSleep()) {

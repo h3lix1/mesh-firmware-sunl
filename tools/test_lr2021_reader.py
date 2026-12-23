@@ -94,6 +94,22 @@ class WakeReaderTests(unittest.TestCase):
         self.assertEqual(reader.frame_request(0).hex(), "94c300083a060880a6d1ea04")
         self.assertRaises(ValueError, reader.frame_request, 64)
 
+    def test_x1_timing_fields(self):
+        data = "uptime_us=60000000 db_pending=1 db_last_ms=50000 db_save_us=1234 db_saves=2"
+        self.assertEqual(reader.parse_page(frame(31, data)[4:], 31)["db_pending"], 1)
+        stats = reader.read_report(SerialStub(REPORT))
+        stats["recent"][0].update(
+            db_us=1712000,
+            tasks_us=12110,
+            power_us=11500,
+            adc_us=10030,
+            radio_us=32,
+            board_us=85,
+        )
+        report = reader.format_report(stats)
+        self.assertIn("Deferred NodeDB 1712.000 ms", report)
+        self.assertIn("ADC 10.030 ms", report)
+
     def test_split_frames_resynchronize_after_invalid_or_unrelated_data(self):
         data = b"Boot\r\n\x94\xc3\xff\xff\x94\xc3\0\1\xff"
         data += frame(0, SUMMARY, "Other") + frame(1, SUMMARY)

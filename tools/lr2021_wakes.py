@@ -152,6 +152,8 @@ def parse_page(payload, page):
             "recent",
             "uptime_us",
         )
+    elif page == 31:
+        required = ("uptime_us", "db_pending", "db_last_ms", "db_save_us", "db_saves")
     elif page < FIRST_RECENT:
         required = ("reason", "count", "awake_us", "max_us")
     else:
@@ -267,6 +269,24 @@ def format_report(report):
             lines.append(
                 f"{r['seq']:8d} {duration(r['at_us']):>18}  {r['reason']:<22} {r['sleep_us'] / 1e6:14.6f} {r['awake_us'] / 1000:12,.3f}"
             )
+            if all(
+                k in r
+                for k in (
+                    "db_us",
+                    "tasks_us",
+                    "power_us",
+                    "adc_us",
+                    "radio_us",
+                    "board_us",
+                )
+            ):
+                lines.append(
+                    f"         Deferred NodeDB {r['db_us']/1000:.3f} ms   Board {r['board_us']/1000:.3f} ms   "
+                    f"Radio/power state {r['radio_us']/1000:.3f} ms   Tasks {r['tasks_us']/1000:.3f} ms"
+                )
+                lines.append(
+                    f"         Within tasks    Power {r['power_us']/1000:.3f} ms   ADC {r['adc_us']/1000:.3f} ms"
+                )
     return "\n".join(lines)
 
 

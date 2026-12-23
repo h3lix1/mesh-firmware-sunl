@@ -21,6 +21,9 @@
 #include "TransmitHistory.h"
 #include "TypeConversions.h"
 #include "UptimeClock.h"
+#ifdef X1_WAKE_TIMING
+#include "power/LR2021Wake.h"
+#endif
 #if HAS_SCREEN && !MESHTASTIC_EXCLUDE_WAYPOINT
 #include "WaypointStore.h"
 #endif
@@ -4136,11 +4139,32 @@ static bool isStorageLocked()
 
 void NodeDB::saveNodeDatabaseIfDirty()
 {
+#ifdef X1_WAKE_TIMING
+    auto &history = lr2021wake::history;
+    history.dbPending = nodeDatabaseDirty;
+    history.dbLastMs = lastNodeDbSave;
+#endif
     // Single attempt; shares updateUser()'s once-a-minute budget, so the write rate is unchanged.
     if (!nodeDatabaseDirty || isStorageLocked() || Throttle::isWithinTimespanMs(lastNodeDbSave, ONE_MINUTE_MS))
         return;
     lastNodeDbSave = Time::getMillis();
+#ifdef X1_WAKE_TIMING
+    const uint64_t start = Time::getMicrosMonotonic();
+    const bool ok = saveNodeDatabaseToDisk();
+    history.dbSaveUs = static_cast<uint32_t>(Time::getMicrosMonotonic() - start);
+    ++history.dbSaves;
+    history.dbPending = nodeDatabaseDirty;
+    history.dbLastMs = lastNodeDbSave;
+    if (auto *timing = history.timing()) {
+        timing->dbUs += history.dbSaveUs;
+        ++timing->dbAttempts;
+        // A busy XModem returns success but leaves the save pending.
+        if (ok && !nodeDatabaseDirty)
+            ++timing->dbSaved;
+    }
+#else
     saveNodeDatabaseToDisk();
+#endif
 }
 
 int NodeDB::onReboot(void *)

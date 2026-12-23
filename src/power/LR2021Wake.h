@@ -62,11 +62,22 @@ inline Cause deadline(const char *thread)
     return Cause::Timer;
 }
 
+#ifdef X1_WAKE_TIMING
+struct Timing {
+    uint32_t dbUs = 0, dbAttempts = 0, dbSaved = 0;
+    uint32_t boardUs = 0, radioUs = 0, tasksUs = 0, passes = 0;
+    uint32_t powerUs = 0, adcUs = 0;
+};
+#endif
+
 struct Window {
     uint64_t at = 0;
     uint64_t asleep = 0;
     uint64_t awake = 0;
     Cause cause = Cause::Other;
+#ifdef X1_WAKE_TIMING
+    Timing times = {};
+#endif
 };
 
 struct Totals {
@@ -133,6 +144,11 @@ class History
   public:
     uint32_t sessions = 0, errors = 0, relays = 0, airErrors = 0;
     uint64_t offloadMs = 0;
+#ifdef X1_WAKE_TIMING
+    bool dbPending = false;
+    uint32_t dbLastMs = 0, dbSaveUs = 0, dbSaves = 0;
+    Timing *timing() { return open ? &current.times : nullptr; }
+#endif
 
     // Only successful waits start a new window. Connect time and the initial boot are excluded.
     void wake(uint64_t before, uint64_t after, Cause cause)
@@ -191,6 +207,14 @@ class History
             out.number(" count=", v.count);
             out.number(" awake_us=", v.awake);
             out.number(" max_us=", v.longest);
+#ifdef X1_WAKE_TIMING
+        } else if (index == 31) {
+            out.number(" uptime_us=", now);
+            out.number(" db_pending=", dbPending);
+            out.number(" db_last_ms=", dbLastMs);
+            out.number(" db_save_us=", dbSaveUs);
+            out.number(" db_saves=", dbSaves);
+#endif
         } else if (index >= 32 && size_t(index - 32) < recent) {
             const auto seq = all.count - (index - 32);
             const auto &v = events[(seq - 1) % capacity];
@@ -200,6 +224,18 @@ class History
             out.text(name(v.cause));
             out.number(" sleep_us=", v.asleep);
             out.number(" awake_us=", v.awake);
+#ifdef X1_WAKE_TIMING
+            const auto &t = v.times;
+            out.number(" passes=", t.passes);
+            out.number(" db_us=", t.dbUs);
+            out.number(" db_attempts=", t.dbAttempts);
+            out.number(" db_saved=", t.dbSaved);
+            out.number(" board_us=", t.boardUs);
+            out.number(" radio_us=", t.radioUs);
+            out.number(" tasks_us=", t.tasksUs);
+            out.number(" power_us=", t.powerUs);
+            out.number(" adc_us=", t.adcUs);
+#endif
         } else {
             return false;
         }

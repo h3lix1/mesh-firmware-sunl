@@ -22,6 +22,9 @@
 #include "mesh/LR2021Offload.h"
 #include "power/LR2021Power.h"
 #endif
+#ifdef X1_WAKE_TIMING
+#include "power/LR2021Wake.h"
+#endif
 #include "Throttle.h"
 #include "UptimeClock.h"
 #include "WaypointStore.h"
@@ -481,6 +484,10 @@ class AnalogBatteryLevel : public HasBatteryLevel
             uint32_t raw = 0;
             float scaled = 0;
 
+#ifdef X1_WAKE_TIMING
+            auto *timing = lr2021wake::history.timing();
+            const uint64_t adcStart = timing ? Time::getMicrosMonotonic() : 0;
+#endif
             battery_adcEnable();
 #ifdef ARCH_STM32
             // STM32 ADC with VREFINT runtime calibration
@@ -515,6 +522,10 @@ class AnalogBatteryLevel : public HasBatteryLevel
             scaled = operativeAdcMultiplier * ((1000 * AREF_VOLTAGE) / pow(2, BATTERY_SENSE_RESOLUTION_BITS)) * raw;
 #endif
             battery_adcDisable();
+#ifdef X1_WAKE_TIMING
+            if (timing)
+                timing->adcUs += uint32_t(Time::getMicrosMonotonic() - adcStart);
+#endif
 
 #ifdef LR2021_SLEEP_OFFLOAD
             // A sudden drop must restore fast polling even while the smoothed percentage still looks healthy.
@@ -1413,6 +1424,10 @@ void Power::refreshForTelemetry()
 
 int32_t Power::runOnce()
 {
+#ifdef X1_WAKE_TIMING
+    auto *timing = lr2021wake::history.timing();
+    const uint64_t powerStart = timing ? Time::getMicrosMonotonic() : 0;
+#endif
     readPowerStatus();
     logHeapUsage();
     lipoChargerRetry();
@@ -1463,6 +1478,10 @@ int32_t Power::runOnce()
 
         PMU->clearIrqStatus();
     }
+#endif
+#ifdef X1_WAKE_TIMING
+    if (timing)
+        timing->powerUs += uint32_t(Time::getMicrosMonotonic() - powerStart);
 #endif
     return (statusHandler && statusHandler->isInitialized()) ? normalBatteryMs : RUN_SAME;
 }
