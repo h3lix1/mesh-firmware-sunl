@@ -77,6 +77,8 @@ The trial covers 863-928 MHz and presets with full-frame airtime up to 9 seconds
 
 [Power management](src/power/LR2021Power.cpp) defers idle LED, airtime and cache maintenance to existing wakes. During active offload, both boards check a healthy battery every five minutes. The standard 20-second interval returns when the host resumes, the battery reaches 20% or less, the raw voltage reaches the 20% point on its voltage curve, or a reading is unavailable. Power interrupts can request an immediate check. A telemetry transmission or reply refreshes a deferred reading once it is 20 seconds old. The idle limit and battery check share one five-minute deadline. The application watchdog remains at 90 seconds of active operation. The 1W2 limits waits to 30 seconds when it keeps the GPS UART awake. Actual reports, active GPS acquisition, alerts and button, USB or radio events can shorten that interval. Measure battery current with USB disconnected.
 
+On the X1, disabling GPS leaves the receiver's backup supply on and releases the GPS UART. A vibration alert starts the driver on demand. The SPA06 measures temperature and pressure on request. Once the startup scan, sensor reads and vibration alerts finish, the board releases the I²C pins and turns off the sensor rail. A continuous bus client, configured INA battery monitor or an air-quality rescan can keep that rail on. The USB wake reader shows current peripheral enable states alongside the wake history.
+
 ### Build and test this branch
 
 ```sh

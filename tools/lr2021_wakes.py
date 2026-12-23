@@ -223,6 +223,21 @@ def format_report(report):
     counters = [f"{label}: {s[key]}" for key, label in diagnostics if key in s]
     if counters:
         lines.append("     ".join(counters))
+    peripherals = (
+        ("gps_uart", "GPS UART"),
+        ("gps_en", "GPS main"),
+        ("gps_vrtc", "GPS backup"),
+        ("drv_en", "Haptics"),
+        ("sensors", "Sensors"),
+        ("twim", "I2C"),
+    )
+    state = [
+        f"{name} {'on' if s[key] else 'off'}" for key, name in peripherals if key in s
+    ]
+    if state:
+        lines.append("Current X1 state     " + "     ".join(state))
+        if s.get("continuous"):
+            lines.append("Another I2C client requires continuous power.")
     if report["causes"]:
         lines += [
             "",

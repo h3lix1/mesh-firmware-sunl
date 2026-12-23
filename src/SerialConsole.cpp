@@ -10,6 +10,9 @@
 #include "mesh/mesh-pb-constants.h"
 #include "power/LR2021Power.h"
 #include "power/LR2021Wake.h"
+#ifdef MESH_TRACKER_X1
+#include "power/X1PeripheralPower.h"
+#endif
 #endif
 #include "SerialConsole.h"
 #include "Throttle.h"
@@ -365,6 +368,10 @@ bool SerialConsole::handleToRadio(const uint8_t *buf, size_t len)
                 log.level = meshtastic_LogRecord_Level_INFO;
                 strcpy(log.source, "MTS2");
                 if (lr2021wake::history.page(beat.nonce & 63, now, log.message, sizeof(log.message))) {
+#ifdef MESH_TRACKER_X1
+                    if (beat.nonce == lr2021wake::nonce)
+                        x1power::appendStatus(log.message, sizeof(log.message));
+#endif
                     const size_t size =
                         pb_encode_to_bytes(txBuf + 4, meshtastic_FromRadio_size, &meshtastic_FromRadio_msg, &fromRadioScratch);
                     if (size)

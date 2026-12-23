@@ -83,7 +83,14 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
     void setExternalState(uint8_t index = 0, bool on = false);
     bool getExternal(uint8_t index = 0);
 
-    void setMute(bool mute) { isSilenced = mute; }
+    void setMute(bool mute)
+    {
+        isSilenced = mute;
+#if defined(MESH_TRACKER_X1) && defined(LR2021_SLEEP_OFFLOAD)
+        if (mute && isNagging)
+            stopNow();
+#endif
+    }
     bool getMute() { return isSilenced; }
 
     bool canBuzz();

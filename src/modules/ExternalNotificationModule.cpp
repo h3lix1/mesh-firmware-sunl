@@ -28,6 +28,11 @@
 #include "mesh/generated/meshtastic/rtttl.pb.h"
 #include <Arduino.h>
 
+#if defined(MESH_TRACKER_X1) && defined(LR2021_SLEEP_OFFLOAD) && defined(HAS_DRV2605)
+#include "power/X1PeripheralPower.h"
+#define X1_SWITCHED_HAPTIC
+#endif
+
 #if HAS_LIBNOTIFY
 #include "meshUtils.h"
 #include <libnotify/notify.h>
@@ -81,9 +86,64 @@ bool externalCurrentState[3] = {};
 
 uint32_t externalTurnedOn[3] = {};
 
+#ifdef X1_SWITCHED_HAPTIC
+namespace
+{
+struct X1Haptic {
+    bool requested = false;
+    bool powered = false;
+    uint32_t started = 0;
+
+    void stop()
+    {
+        if (powered) {
+            drv.stop();
+            digitalWrite(PIN_DRV_EN, LOW);
+            powered = false;
+            x1power::releaseHaptic();
+        }
+    }
+
+    void play()
+    {
+        if (!powered) {
+            x1power::acquireHaptic();
+            digitalWrite(PIN_DRV_EN, HIGH);
+            delay(10);
+            if (!drv.begin()) {
+                digitalWrite(PIN_DRV_EN, LOW);
+                x1power::releaseHaptic();
+                requested = false;
+                return;
+            }
+            powered = true;
+            drv.writeRegister8(DRV2605_REG_FEEDBACK, 0xB6);
+            drv.selectLibrary(1);
+            drv.setMode(DRV2605_MODE_INTTRIG);
+            for (uint8_t slot = 0; slot < 8; ++slot)
+                drv.setWaveform(slot, slot % 2 ? 0 : 16);
+        }
+        drv.go();
+        started = millis();
+    }
+
+    void checkPlayback()
+    {
+        // GO clears at the end of playback. Bound a stuck GO bit or failed register read.
+        if (powered && (Throttle::hasElapsed(started, 1000) || !(drv.readRegister8(DRV2605_REG_GO) & 1)))
+            stop();
+    }
+} haptic;
+} // namespace
+#endif
+
 int32_t ExternalNotificationModule::runOnce()
 {
     if (!moduleConfig.external_notification.enabled) {
+#ifdef X1_SWITCHED_HAPTIC
+        if (haptic.requested || haptic.powered)
+            stopNow();
+#endif
         return INT32_MAX; // we don't need this thread here...
     } else {
 #if HAS_LIBNOTIFY
@@ -121,7 +181,17 @@ int32_t ExternalNotificationModule::runOnce()
             // A buzzer or generic alert also arms the nag; only pulse the motor when vibration alerts are on
             const bool vibraEnabled =
                 moduleConfig.external_notification.alert_message_vibra || moduleConfig.external_notification.alert_bell_vibra;
+#ifdef X1_SWITCHED_HAPTIC
+            // A bell-only vibration must never start from an unrelated buzzer or LED alert.
+            if (haptic.requested && (nagWindowExpired || !vibraEnabled || isSilenced)) {
+                haptic.requested = false;
+                setExternalState(1, false);
+            }
+            haptic.checkPlayback();
+            if (haptic.requested && Throttle::hasElapsed(externalTurnedOn[1], delay)) {
+#else
             if (vibraEnabled && Throttle::hasElapsed(externalTurnedOn[1], delay)) {
+#endif
                 setExternalState(1, !getExternal(1));
             }
             // Only toggle buzzer output if not using PWM mode (to avoid conflict with RTTTL)
@@ -154,7 +224,7 @@ int32_t ExternalNotificationModule::runOnce()
             delay = EXT_NOTIFICATION_FAST_THREAD_MS;
 #endif
 
-#ifdef HAS_DRV2605
+#if defined(HAS_DRV2605) && !defined(X1_SWITCHED_HAPTIC)
             // Only trigger DRV2605 if vibration alerts are enabled
             if (moduleConfig.external_notification.alert_message_vibra || moduleConfig.external_notification.alert_bell_vibra) {
                 drv.go();
@@ -199,6 +269,17 @@ int32_t ExternalNotificationModule::runOnce()
         }
 #endif
 
+#ifdef X1_SWITCHED_HAPTIC
+        if (haptic.powered && delay > 50)
+            delay = 50;
+        if (haptic.requested) {
+            const uint32_t period = moduleConfig.external_notification.output_ms ? moduleConfig.external_notification.output_ms
+                                                                                 : EXT_NOTIFICATION_MODULE_OUTPUT_MS;
+            const uint32_t remaining = Throttle::remainingMs(externalTurnedOn[1], period);
+            if (remaining < delay)
+                delay = remaining;
+        }
+#endif
         return delay;
     }
 }
@@ -274,7 +355,14 @@ void ExternalNotificationModule::setExternalState(uint8_t index, bool on)
     }
 #endif
 
-#ifdef HAS_DRV2605
+#ifdef X1_SWITCHED_HAPTIC
+    if (index == 1) {
+        if (on && haptic.requested)
+            haptic.play();
+        else if (!on)
+            haptic.stop();
+    }
+#elif defined(HAS_DRV2605)
     // Only trigger DRV2605 when setting vibration motor
     bool shouldTriggerDRV = false;
     if (on) {
@@ -322,7 +410,9 @@ void ExternalNotificationModule::stopNow()
         externalTurnedOn[i] = 0;
     }
     setIntervalFromNow(0);
-#ifdef HAS_DRV2605
+#ifdef X1_SWITCHED_HAPTIC
+    haptic.requested = false;
+#elif defined(HAS_DRV2605)
     drv.stop();
 #endif
 
@@ -527,7 +617,9 @@ void ExternalNotificationModule::triggerBuzzerOutput()
 
 void ExternalNotificationModule::triggerVibraOutput()
 {
-#ifdef HAS_DRV2605
+#ifdef X1_SWITCHED_HAPTIC
+    haptic.requested = true;
+#elif defined(HAS_DRV2605)
     drv.setWaveform(0, 16);
     drv.setWaveform(1, 0);
     drv.setWaveform(2, 16);

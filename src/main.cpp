@@ -16,6 +16,9 @@
 #ifdef LR2021_SLEEP_OFFLOAD
 #include "mesh/LR2021Offload.h"
 #include "power/LR2021Power.h"
+#ifdef MESH_TRACKER_X1
+#include "power/X1PeripheralPower.h"
+#endif
 #endif
 #include "RadioLibInterface.h"
 #include "ReliableRouter.h"
@@ -944,7 +947,7 @@ void setup()
 #endif
 #endif
 
-#ifdef HAS_DRV2605
+#if defined(HAS_DRV2605) && !(defined(MESH_TRACKER_X1) && defined(LR2021_SLEEP_OFFLOAD))
 #if defined(PIN_DRV_EN)
     pinMode(PIN_DRV_EN, OUTPUT);
     digitalWrite(PIN_DRV_EN, HIGH);
@@ -1119,6 +1122,9 @@ void setup()
 #if !MESHTASTIC_EXCLUDE_I2C
     // Inform modules about I2C devices
     ScanI2CCompleted(i2cScanner.get());
+#if defined(MESH_TRACKER_X1) && defined(LR2021_SLEEP_OFFLOAD)
+    x1power::finishScan(*i2cScanner);
+#endif
     i2cScanner.reset();
 #endif
 

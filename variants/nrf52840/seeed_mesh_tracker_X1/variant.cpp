@@ -49,26 +49,26 @@ void initVariant()
     pinMode(PIN_LED3, OUTPUT);
     digitalWrite(PIN_LED3, LOW);
 
-    pinMode(PIN_DRV_EN, OUTPUT);
     digitalWrite(PIN_DRV_EN, LOW);
+    pinMode(PIN_DRV_EN, OUTPUT);
 
     pinMode(PIN_RTC_EN, OUTPUT);
     digitalWrite(PIN_RTC_EN, LOW);
 
-    pinMode(PIN_GPS_EN, OUTPUT);
     digitalWrite(PIN_GPS_EN, LOW);
+    pinMode(PIN_GPS_EN, OUTPUT);
 
     pinMode(GPS_VRTC_EN, OUTPUT);
     digitalWrite(GPS_VRTC_EN, HIGH);
 
-    pinMode(PIN_GPS_RESET, OUTPUT);
     digitalWrite(PIN_GPS_RESET, LOW);
+    pinMode(PIN_GPS_RESET, OUTPUT);
 
     pinMode(GPS_SLEEP_INT, OUTPUT);
     digitalWrite(GPS_SLEEP_INT, HIGH);
 
-    pinMode(GPS_RTC_INT, OUTPUT);
     digitalWrite(GPS_RTC_INT, LOW);
+    pinMode(GPS_RTC_INT, OUTPUT);
 
     pinMode(PIN_BUZZER, INPUT_PULLDOWN);
 }

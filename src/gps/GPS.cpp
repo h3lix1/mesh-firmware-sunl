@@ -1456,8 +1456,30 @@ void GPS::writePinEN(bool on)
         (rotaryEncoderInterruptImpl1 || upDownInterruptImpl1))
         return;
 
-    // Write and log
+#ifdef MESH_TRACKER_X1
+    if (!on) {
+        // Uart::end waits for hardware stop events that never arrive on a closed port.
+        if (_serial_gps && *_serial_gps) {
+            _serial_gps->flush();
+            _serial_gps->end();
+        }
+        // Float both pins before cutting VCC so TX cannot back-power the receiver.
+        nrf_gpio_cfg_default(g_ADigitalPinMap[rx_gpio]);
+        nrf_gpio_cfg_default(g_ADigitalPinMap[tx_gpio]);
+        currentStep = 0; // Resume an interrupted probe at its baud selection step.
+    }
+#endif
     enablePin->set(on);
+#ifdef MESH_TRACKER_X1
+    if (on && _serial_gps && !*_serial_gps) {
+        delay(10);
+        digitalWrite(tx_gpio, HIGH);
+        pinMode(tx_gpio, OUTPUT);
+        pinMode(rx_gpio, INPUT);
+        _serial_gps->setPins(rx_gpio, tx_gpio);
+        _serial_gps->begin(detectedBaud);
+    }
+#endif
     LOG_DEBUG_GPS("Pin EN %s", on == HIGH ? "HI" : "LOW");
 }
 
@@ -1550,6 +1572,10 @@ void GPS::setPowerPMU(bool on)
 // Set UBLOX power, if relevant
 void GPS::setPowerUBLOX(bool on, uint32_t sleepMs)
 {
+#ifdef MESH_TRACKER_X1
+    if (!_serial_gps || !*_serial_gps)
+        return;
+#endif
     // Abort: if not UBLOX hardware
     if (!IS_ONE_OF(gnssModel, GNSS_MODEL_UBLOX6, GNSS_MODEL_UBLOX7, GNSS_MODEL_UBLOX8, GNSS_MODEL_UBLOX9, GNSS_MODEL_UBLOX10))
         return;
@@ -2307,6 +2333,10 @@ std::unique_ptr<GPS> GPS::createGps()
         return nullptr;
 #endif
 
+#ifdef MESH_TRACKER_X1
+    if (_rx_gpio <= 0 || _tx_gpio <= 0 || _rx_gpio >= NUM_DIGITAL_PINS || _tx_gpio >= NUM_DIGITAL_PINS)
+        return nullptr;
+#endif
     auto new_gps = std::unique_ptr<GPS>(new GPS());
     new_gps->rx_gpio = _rx_gpio;
     new_gps->tx_gpio = _tx_gpio;
@@ -2352,6 +2382,13 @@ std::unique_ptr<GPS> GPS::createGps()
     LOG_DEBUG("Use " NMEA_MSG_GXGSA " for 3DFIX and PDOP");
 #endif
 
+#ifdef MESH_TRACKER_X1
+    // Keep the object available for a live GPS toggle without powering or probing a disabled receiver.
+    if (new_gps->isPowerSaving()) {
+        new_gps->disable();
+        return new_gps;
+    }
+#endif
     // Make sure the GPS is awake before performing any init.
     new_gps->up();
 
@@ -2383,8 +2420,10 @@ std::unique_ptr<GPS> GPS::createGps()
         _serial_gps->setFIFOSize(256);
         _serial_gps->begin(GPS_BAUDRATE);
 #elif defined(ARCH_NRF52)
+#ifndef MESH_TRACKER_X1
         _serial_gps->setPins(new_gps->rx_gpio, new_gps->tx_gpio);
         _serial_gps->begin(GPS_BAUDRATE);
+#endif
 #elif defined(ARCH_STM32)
         _serial_gps->setTx(new_gps->tx_gpio);
         _serial_gps->setRx(new_gps->rx_gpio);
@@ -2834,6 +2873,10 @@ bool GPS::whileActive()
 }
 void GPS::enable()
 {
+#ifdef MESH_TRACKER_X1
+    if (isPowerSaving())
+        return; // A fixed-position change can also call enable().
+#endif
     // Clear the old scheduling info (reset the lock-time prediction)
     scheduling.reset();
 

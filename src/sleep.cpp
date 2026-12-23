@@ -13,6 +13,9 @@
 #include "UptimeClock.h"
 #include "mesh/LR2021Offload.h"
 #include "power/LR2021Power.h"
+#ifdef MESH_TRACKER_X1
+#include "power/X1PeripheralPower.h"
+#endif
 #endif
 #include "RadioLibInterface.h"
 #include "TransmitHistory.h"
@@ -317,12 +320,16 @@ void doDeepSleep(uint32_t msecToWake, bool skipPreflight = false, bool skipSaveN
     digitalWrite(BUZZER_EN_PIN, LOW);
 #endif
 
+#if defined(MESH_TRACKER_X1) && defined(LR2021_SLEEP_OFFLOAD)
+    x1power::shutdown();
+#else
 #ifdef PIN_DRV_EN
     digitalWrite(PIN_DRV_EN, LOW);
 #endif
 
 #ifdef PIN_3V3_EN
     digitalWrite(PIN_3V3_EN, LOW);
+#endif
 #endif
 #ifdef PIN_WD_EN
     digitalWrite(PIN_WD_EN, LOW);
