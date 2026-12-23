@@ -45,7 +45,7 @@ These are dedicated trial images. The T-Beam build reserves SPI for the radio, d
 2. Start with `device.role = CLIENT_MUTE`, `power.is_power_saving = true`, Bluetooth enabled and `power.min_wake_secs = 60`.
 3. For a battery baseline, disable GPS and unnecessary sensors. Enable device telemetry with a 10,800-second interval and set NodeInfo to 10,800 seconds. Leave Wi-Fi and the ESP32 packet counter off. Meshtastic may delay a scheduled transmission when the channel is busy.
 4. Unplug USB, disconnect Bluetooth and let the pairing window expire. Try a directed request from the second node. Press the button to reopen the Bluetooth window. On the X1, green follows application wake time, including pairing and USB. Use `device.led_heartbeat_disabled = true` to switch off the diagnostic during current measurements.
-5. Reconnect USB and read the report **before rebooting**. The battery-powered 1W2 can detect a USB data host only while awake. Press its button once with the cable attached if needed.
+5. Reconnect USB and read the report **before rebooting**. The battery-powered 1W2 can detect a USB data host only while awake. If the port does not appear, unplug USB, briefly press BOOT on battery and reconnect during the pairing window.
 
 ### Read wake statistics
 
@@ -57,7 +57,7 @@ python3 tools/lr2021_wakes.py
 python3 tools/lr2021_wakes.py --port /dev/ttyACM0 --json > wakes.json
 ```
 
-The report shows count, wakes per hour, awake percentage, total and longest awake time, a breakdown by reason and the newest 32 events. Each event gives uptime at wake, preceding wait and awake duration. Totals accumulate in RAM across USB reads until reboot or power loss. There are no per-wake flash writes. Reading uses local, framed USB requests without broadcasting a packet or changing any settings.
+The report shows count, wakes per hour, awake percentage, total and longest awake time, a breakdown by reason and the newest 32 events. Each event gives uptime at wake, preceding wait and awake duration. Totals accumulate in RAM across USB reads until reboot or power loss. The wake counters themselves cause no flash writes. Reading uses local, framed USB requests without broadcasting a packet or changing any settings.
 
 Timing starts at the first successful offload wait. A wake ends at the next such wait or USB reconnection. Boot and time spent reading on USB are excluded. A button's pairing window and time with a connected phone on battery count as awake. These are application windows. Short RTOS interrupts that resume the same wait are invisible. A timer label identifies the selected scheduler deadline and does not prove a packet was sent. A direct wake means a frame addressed to the node reached the mailbox. Meshtastic still verifies it. The radio arm, error and relay counters help diagnose a trial with few or no wakes.
 
@@ -85,7 +85,32 @@ The radio estimates busy time from packet lengths and the configured modem, incl
 
 Standard device telemetry still carries the roughly one-minute channel estimate. The USB wake reader also shows channel utilization since boot, estimated TX utilization over the last hour and skipped airtime reports. The average includes ordinary host traffic and completed radio sessions. Relay TX is stored in five-minute groups and can expire up to four minutes late. Raw hourly histories charge session totals at handoff. A failed handoff, a frame without a trustworthy length, or a signal the radio cannot detect may be absent from the estimate. These are packet airtime estimates, not an RF energy survey.
 
+### Battery trial and wake measurements
+
+The X1 long run started on 23 December 2026 at 09:13 UTC. The node runs local build `2.8.4.7695caf` ([matching source](https://github.com/h3lix1/mesh-firmware-sunl/commit/b315b4bab97131143ea56995e7e9619d5646f9ad)) in `CLIENT_MUTE` on US Medium Fast with power saving, SIMO, +22 dBm chip drive, RX boost level 7, GPS disabled and three-hour device telemetry. The last reading on USB was 4.383 V. The first battery-powered MQTT reading establishes the voltage baseline. For comparisons, record elapsed time between the same resting voltages and flag gaps, restarts and charging. Long-run results are pending.
+
+**A deferred NodeDB save took 1,603.730 ms of a 1,603.790 ms wake.** A wake label identifies what woke the node. The [main loop](src/main.cpp) also checks [pending node database writes](src/mesh/NodeDB.cpp) before scheduled tasks. A change made during the one-minute save cooldown can remain pending until the next wake. This can make a battery or USB wake look slow even when the battery measurement itself is quick.
+
+| X1 wake                           | Application awake | Deferred NodeDB save | Divider and ADC |
+| --------------------------------- | ----------------: | -------------------: | --------------: |
+| First five-minute battery sample  |         10.803 ms |                    0 |       10.010 ms |
+| Second five-minute battery sample |         10.712 ms |                    0 |       10.041 ms |
+| USB reconnect, no save pending    |         10.498 ms |                    0 |       10.102 ms |
+| USB reconnect, save pending       |      1,603.790 ms |         1,603.730 ms |               0 |
+
+With no save pending, the X1 recorded two consecutive waits of approximately 300 seconds. A separate 0.244 ms scheduler return just before the second measurement performed no conversion. With a save pending, reconnecting after 103.5 seconds reproduced the long wake before the next battery deadline. The original 1.736 s battery wake predated the detailed timing build, so its exact breakdown is unknown. Elapsed time includes I/O waits and does not establish energy use.
+
+The X1 build enables `X1_WAKE_TIMING`. Run the [USB reader](tools/lr2021_wakes.py) with `--json` before resetting. Each recent event records `db_us`, `db_attempts`, `db_saved`, `tasks_us`, `power_us` and `adc_us`. The scheduler total includes the power task, and a battery reading within that task also counts toward ADC time. Adding all three would count the same work more than once.
+
+**Other bench results**
+
+- The X1 imported 10.146 seconds of radio airtime over 382.665 seconds of tracked time in one offload session with no radio or import errors. The application slept for 99.54% of that interval.
+- At idle on USB, X1 control registers showed GPS main power, GPS UART, haptics, the sensor rail and I²C off. GPS backup stayed on. Five loaded and unloaded ADC measurements gave an estimated 197 kΩ total divider resistance. At 4.08 V the divider alone would draw about 21 µA, or 0.50 mAh/day. This estimate assumes equal resistors and the nominal 13 kΩ internal pull-down. Whole-device savings remain unmeasured.
+- On the 1W2, deferring idle UDP polling increased the median application wait from 20.1 ms to about 20 seconds. The 1W2 later received the five-minute battery sampling build. The combined idle deadline and airtime changes were tested offline only on that board. Detailed wake phase timing is specific to the X1.
+
 ### Build and test this branch
+
+Use PlatformIO Core 6.2.0 or later and a C11/C++20 host compiler for the tests. The tested 1W2 has octal PSRAM. Use a clean build if switching between ESP32-S3 boards, and check that its linker map contains `esp_psram_impl_octal.c.o`. A stale quad-PSRAM build failed to boot on the 1W2.
 
 ```sh
 git submodule update --init protobufs
