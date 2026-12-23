@@ -36,8 +36,9 @@ void initVariant()
     pinMode(PIN_3V3_EN, OUTPUT);
     digitalWrite(PIN_3V3_EN, HIGH);
 
+    // Preload the latch low so the divider stays off until the first ADC sample.
+    digitalWrite(PIN_BAT_ADC_EN, LOW);
     pinMode(PIN_BAT_ADC_EN, OUTPUT);
-    digitalWrite(PIN_BAT_ADC_EN, HIGH);
 
     pinMode(PIN_LED1, OUTPUT);
     digitalWrite(PIN_LED1, LOW);
